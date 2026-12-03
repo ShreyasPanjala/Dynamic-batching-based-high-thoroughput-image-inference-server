@@ -1,7 +1,9 @@
 import asyncio
 import time
 import unittest
-from src.scheduler import Scheduler
+
+from dbserve.scheduling.engine import Scheduler
+
 
 class MockModel:
     def __init__(self, delay: float = 0.01):
@@ -10,13 +12,14 @@ class MockModel:
     def infer(self, tensors):
         if self.delay > 0:
             time.sleep(self.delay)
-        return ([{'class_id': 0, 'label': 'mock'} for _ in tensors], round(self.delay * 1000, 3))
+        return ([{"class_id": 0, "label": "mock"} for _ in tensors], round(self.delay * 1000, 3))
+
 
 class TestScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_none_mode_batch_size_one(self):
         """Verify 'none' mode strictly processes one request per batch."""
         model = MockModel(delay=0.005)
-        s = Scheduler(model, mode='none')
+        s = Scheduler(model, mode="none")
         await s.start()
 
         tasks = [asyncio.create_task(s.submit(f"req_{i}")) for i in range(5)]
@@ -25,13 +28,13 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(results), 5)
         for r in results:
-            self.assertEqual(r['batch_size'], 1)
+            self.assertEqual(r["batch_size"], 1)
         self.assertEqual(s.batch_hist, {1: 5})
 
     async def test_fixed_mode_batching_and_backlog(self):
         """Verify 'fixed' mode groups requests up to fixed_size and greedily drains backlogs."""
         model = MockModel(delay=0.02)
-        s = Scheduler(model, mode='fixed', fixed_size=4, max_wait_ms=50)
+        s = Scheduler(model, mode="fixed", fixed_size=4, max_wait_ms=50)
         await s.start()
 
         # Submit 8 requests simultaneously (should form exactly 2 batches of 4)
@@ -43,13 +46,13 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.batches, 2)
         self.assertEqual(s.batch_hist, {4: 2})
         for r in results:
-            self.assertEqual(r['batch_size'], 4)
+            self.assertEqual(r["batch_size"], 4)
 
     async def test_adaptive_mode_step_heuristic(self):
         """Verify 'adaptive' mode target scaling based on pending queue size."""
         model = MockModel(delay=0.01)
-        s = Scheduler(model, mode='adaptive', fixed_size=8, max_batch=16, max_wait_ms=30)
-        
+        s = Scheduler(model, mode="adaptive", fixed_size=8, max_batch=16, max_wait_ms=30)
+
         self.assertEqual(s._target(1), 1)
         self.assertEqual(s._target(2), 1)
         self.assertEqual(s._target(5), 8)
@@ -60,7 +63,7 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
     async def test_adaptive_mode_backlog_drain(self):
         """Verify adaptive mode properly drains a burst without falling back to batch size 1."""
         model = MockModel(delay=0.02)
-        s = Scheduler(model, mode='adaptive', max_batch=8, max_wait_ms=50)
+        s = Scheduler(model, mode="adaptive", max_batch=8, max_wait_ms=50)
         await s.start()
 
         # Submit 16 requests simultaneously
@@ -77,7 +80,7 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
         """Verify partial batch is dispatched when max_wait_ms expires without reaching target."""
         model = MockModel(delay=0.005)
         # Target 8, wait 20ms
-        s = Scheduler(model, mode='fixed', fixed_size=8, max_wait_ms=20)
+        s = Scheduler(model, mode="fixed", fixed_size=8, max_wait_ms=20)
         await s.start()
 
         t0 = time.perf_counter()
@@ -88,17 +91,18 @@ class TestScheduler(unittest.IsolatedAsyncioTestCase):
         await s.stop()
 
         self.assertEqual(len(results), 2)
-        self.assertEqual(results[0]['batch_size'], 2)
+        self.assertEqual(results[0]["batch_size"], 2)
         self.assertGreaterEqual(elapsed, 15.0)
 
     async def test_shutdown_handling(self):
         """Verify stop cancels worker and rejects pending items."""
         model = MockModel(delay=0.05)
-        s = Scheduler(model, mode='fixed', fixed_size=4)
+        s = Scheduler(model, mode="fixed", fixed_size=4)
         await s.start()
         await s.stop()
         with self.assertRaises(RuntimeError):
             await s.submit("tensor")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     unittest.main()

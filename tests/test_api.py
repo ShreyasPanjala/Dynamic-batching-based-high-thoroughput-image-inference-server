@@ -1,9 +1,12 @@
 import io
 import unittest
+
 import numpy as np
-from PIL import Image
 from fastapi.testclient import TestClient
-from src.app import app
+from PIL import Image
+
+from dbserve.app import app
+
 
 class TestAPI(unittest.TestCase):
     @classmethod
@@ -40,7 +43,7 @@ class TestAPI(unittest.TestCase):
         rng = np.random.default_rng(42)
         raw_arr = rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
         buf = io.BytesIO()
-        Image.fromarray(raw_arr).save(buf, format='JPEG')
+        Image.fromarray(raw_arr).save(buf, format="JPEG")
         img_bytes = buf.getvalue()
 
         resp = self.client.post("/predict", files={"file": ("test.jpg", img_bytes, "image/jpeg")})
@@ -54,15 +57,18 @@ class TestAPI(unittest.TestCase):
 
     def test_predict_invalid_image(self):
         """Verify /predict returns 400 Bad Request when non-image bytes are uploaded."""
-        resp = self.client.post("/predict", files={"file": ("bad.jpg", b"invalid image bytes", "image/jpeg")})
+        resp = self.client.post(
+            "/predict", files={"file": ("bad.jpg", b"invalid image bytes", "image/jpeg")}
+        )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("Invalid image", resp.text)
 
     def test_predict_oversized_payload(self):
         """Verify /predict returns 413 Payload Too Large when payload exceeds size limit."""
-        oversized = b"0" * (10_000_001)
+        oversized = b"0" * (10 * 1024 * 1024 + 1)
         resp = self.client.post("/predict", files={"file": ("big.jpg", oversized, "image/jpeg")})
         self.assertEqual(resp.status_code, 413)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     unittest.main()

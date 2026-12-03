@@ -1,30 +1,107 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dynamic-batching-inference-server"
-version = "0.1.0"
+name = "dbserve"
+version = "0.2.0"
 description = "Dynamic Batching-Based High-Throughput Image Inference Server"
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
 authors = [
-    { name = "Project Authors" }
+    { name = "Shreyas Panjala" },
+    { name = "Ch Karthikeya" },
+    { name = "Sujit Vakkalanka" },
 ]
 dependencies = [
     "fastapi>=0.110,<1",
     "uvicorn[standard]>=0.27,<1",
     "python-multipart>=0.0.9",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.2,<3",
     "pillow>=10,<13",
     "numpy>=1.26,<3",
-    "pandas>=2.1,<3",
-    "matplotlib>=3.8,<4",
+    "pyyaml>=6.0,<7",
+    "prometheus-client>=0.20,<1",
     "httpx>=0.27,<1",
     "psutil>=5.9,<8",
-    "pyyaml>=6.0"
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0"
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
+    "types-PyYAML>=6.0",
+    "pre-commit>=3.7",
 ]
+bench = [
+    "pandas>=2.1,<3",
+    "matplotlib>=3.8,<4",
+    "nvidia-ml-py>=12",
+]
+onnx = [
+    "onnx>=1.16",
+    "onnxruntime-gpu>=1.18; platform_system != 'Darwin'",
+    "onnxruntime>=1.18; platform_system == 'Darwin'",
+]
+
+[project.scripts]
+dbserve-server = "dbserve.cli:serve"
+dbserve-bench = "dbserve.cli:bench"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["dbserve*"]
+
+[tool.setuptools.package-data]
+dbserve = ["py.typed", "models/imagenet_classes.json"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests", "benchmarks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+explicit_package_bases = true
+strict = true
+warn_unused_configs = true
+untyped_calls_exclude = ["torch", "torchvision"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "torch.*",
+    "torchvision.*",
+    "PIL.*",
+    "pynvml.*",
+    "pandas.*",
+    "matplotlib.*",
+    "onnx.*",
+    "onnxruntime.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+
+[tool.coverage.run]
+source = ["src/dbserve"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

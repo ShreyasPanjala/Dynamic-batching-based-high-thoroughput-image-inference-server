@@ -1,9 +1,12 @@
 import io
 import unittest
+
 import numpy as np
 import torch
 from PIL import Image
-from src.model import ImageModel
+
+from dbserve.models.runner import ImageModel
+
 
 class TestImageModel(unittest.TestCase):
     @classmethod
@@ -15,14 +18,14 @@ class TestImageModel(unittest.TestCase):
         self.assertIsNotNone(self.model.model)
         self.assertIsNotNone(self.model.transform)
         self.assertGreater(len(self.model.categories), 0)
-        self.assertIn(self.model.device.type, ('cuda', 'cpu'))
+        self.assertIn(self.model.device.type, ("cuda", "cpu"))
 
     def test_prepare_image(self):
         """Verify image preprocessing outputs a normalized 3x224x224 float tensor."""
         rng = np.random.default_rng(123)
         raw_arr = rng.integers(0, 256, size=(128, 128, 3), dtype=np.uint8)
         buf = io.BytesIO()
-        Image.fromarray(raw_arr).save(buf, format='JPEG')
+        Image.fromarray(raw_arr).save(buf, format="JPEG")
         jpeg_bytes = buf.getvalue()
 
         tensor = self.model.prepare(jpeg_bytes)
@@ -37,11 +40,12 @@ class TestImageModel(unittest.TestCase):
 
         self.assertEqual(len(preds), 3)
         for p in preds:
-            self.assertIn('class_id', p)
-            self.assertIn('label', p)
-            self.assertIsInstance(p['class_id'], int)
-            self.assertIsInstance(p['label'], str)
+            self.assertIn("class_id", p)
+            self.assertIn("label", p)
+            self.assertIsInstance(p["class_id"], int)
+            self.assertIsInstance(p["label"], str)
         self.assertGreaterEqual(gpu_ms, 0.0)
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     unittest.main()
