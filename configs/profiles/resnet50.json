@@ -1,0 +1,69 @@
+{
+  "model_name": "resnet50",
+  "device": "cuda:0",
+  "precision": "fp16",
+  "max_batch": 32,
+  "repeats": 10,
+  "linear_fit": {
+    "intercept_ms": 13.1666,
+    "slope_ms": 0.2645
+  },
+  "measurements": [
+    {
+      "batch_size": 1,
+      "mean_gpu_ms": 15.277,
+      "std_gpu_ms": 1.346,
+      "mean_server_batch_ms": 16.279,
+      "gpu_throughput_sps": 65.5
+    },
+    {
+      "batch_size": 2,
+      "mean_gpu_ms": 15.607,
+      "std_gpu_ms": 2.462,
+      "mean_server_batch_ms": 16.801,
+      "gpu_throughput_sps": 128.1
+    },
+    {
+      "batch_size": 4,
+      "mean_gpu_ms": 14.257,
+      "std_gpu_ms": 1.288,
+      "mean_server_batch_ms": 15.417,
+      "gpu_throughput_sps": 280.6
+    },
+    {
+      "batch_size": 8,
+      "mean_gpu_ms": 13.882,
+      "std_gpu_ms": 2.212,
+      "mean_server_batch_ms": 15.413,
+      "gpu_throughput_sps": 576.3
+    },
+    {
+      "batch_size": 12,
+      "mean_gpu_ms": 14.97,
+      "std_gpu_ms": 1.607,
+      "mean_server_batch_ms": 16.648,
+      "gpu_throughput_sps": 801.6
+    },
+    {
+      "batch_size": 16,
+      "mean_gpu_ms": 14.619,
+      "std_gpu_ms": 2.234,
+      "mean_server_batch_ms": 16.746,
+      "gpu_throughput_sps": 1094.5
+    },
+    {
+      "batch_size": 24,
+      "mean_gpu_ms": 18.264,
+      "std_gpu_ms": 0.25,
+      "mean_server_batch_ms": 21.088,
+      "gpu_throughput_sps": 1314.0
+    },
+    {
+      "batch_size": 32,
+      "mean_gpu_ms": 24.639,
+      "std_gpu_ms": 0.09,
+      "mean_server_batch_ms": 28.385,
+      "gpu_throughput_sps": 1298.7
+    }
+  ]
+}

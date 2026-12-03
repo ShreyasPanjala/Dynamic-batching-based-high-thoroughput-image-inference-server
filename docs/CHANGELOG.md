@@ -2,6 +2,17 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [Phase 5 - Part 1] - Benchmark Harness v2 & Hardware Profiling (2026-12-03)
+- Added `benchmarks/profile_model.py` and generated real RTX 4060 Laptop GPU linear latency profiles in `configs/profiles/{resnet18,resnet50,vit_b_16}.json`:
+  - `resnet18 (fp32)`: `gpu_ms(b) ≈ 4.306 + 0.3322*b` (`166.2 img/s` @ bs=1 -> `1999.7 img/s` @ bs=24).
+  - `resnet50 (fp16)`: `gpu_ms(b) ≈ 13.1666 + 0.2645*b` (`65.5 img/s` @ bs=1 -> `1314.0 img/s` @ bs=24).
+  - `vit_b_16 (fp16)`: `gpu_ms(b) ≈ 11.4349 + 1.8244*b` (`58.4 img/s` @ bs=1 -> `440.4 img/s` @ bs=32).
+- Added `benchmarks/loadgen.py` supporting closed-loop, open-loop Poisson, and bursty MMPP arrivals with non-starving persistent client workers.
+- Upgraded `benchmarks/analyze.py` to compute pooled raw percentiles, 95% confidence intervals, goodput at SLO, GPU telemetry joins, and 6 comparison plots.
+- Added `benchmarks/run_suite.py` for automated multi-policy sweeps with `/health` + `/config` pre-flight verification.
+- Added `tests/test_benchmarks.py` verifying pooled percentile math and Poisson/MMPP statistical arrival rates.
+- *Pending:* Execute `make bench-quick` / `python benchmarks/run_suite.py --quick` end-to-end on RTX 4060, then Phases 6, 7, and 8.
+
 ## [Phase 4] - Observability, Prometheus Metrics & Structured Logging (2026-12-03)
 - Added `src/dbserve/metrics.py` with Prometheus counters, gauges, and histograms (`dbserve_requests_total`, `dbserve_request_latency_ms`, `dbserve_queue_wait_ms`, `dbserve_gpu_batch_ms`, `dbserve_batch_size`, `dbserve_queue_depth`, `dbserve_shed_total`, `dbserve_timeout_total`, and optional `pynvml` GPU utilization/memory gauges).
 - Exposed `GET /metrics` in Prometheus text format in `src/dbserve/app.py`.
