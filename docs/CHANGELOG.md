@@ -2,6 +2,20 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [Phase 2] - Preprocessing Offload, GPU Optimization & Lifecycle Hardening (2026-12-03)
+- Added `src/dbserve/preprocess.py`: off-event-loop `ProcessPoolExecutor` / `ThreadPoolExecutor` image decode + resize + crop returning compact CHW `uint8` tensors; float conversion and ImageNet normalization moved onto the GPU.
+- Added `src/dbserve/models/registry.py` and bundled `imagenet_classes.json`: supports `resnet18`, `resnet50`, and `vit_b_16` with `top_k` probabilities.
+- Upgraded `src/dbserve/models/runner.py`: pre-allocated pinned CPU staging buffers, `non_blocking=True` H2D copies, `channels_last` memory format (where supported), optional `fp16`/`bf16` autocast, full batch-size warm-up (`1..max_batch`), optional `torch.compile`, and stage-level timings (`h2d_ms`, `gpu_ms`, `postprocess_ms`, `server_batch_ms`).
+- Hardened `src/dbserve/app.py` and `src/dbserve/scheduling/engine.py`: added `503 Retry-After` queue backpressure, `504` per-request timeouts, client disconnect/cancellation tracking, graceful in-flight batch draining on shutdown, content-type validation, structured `ErrorResponse` JSON, and `POST /predict/batch`.
+- **Measured Concurrency 4 vs 32 on RTX 4060 (`resnet18`, `mode=none`, 200 reqs after 30 warmup):**
+  - Baseline (Phase 1 `httpx.AsyncClient` + `asyncio.to_thread`): `c=4` 120.09 RPS (p95 38.99 ms) -> `c=32` 47.82 RPS (p95 1683.75 ms) [60.2% collapse].
+  - Phase 2 (`ProcessPoolExecutor(workers=4)` + uint8 GPU norm + thread-local persistent HTTP client): `c=4` 110.77 RPS (p95 41.57 ms) -> `c=32` 97.47 RPS (p95 348.02 ms) [2.04x higher c=32 throughput, 4.8x lower p95].
+  - Phase 2 (`ThreadPoolExecutor` `workers=0` + uint8 GPU norm + thread-local persistent HTTP client): `c=4` 102.74 RPS -> `c=32` 111.19 RPS [zero collapse; +8.2% scaling].
+- **Measured RTX 4060 Peak VRAM at `batch_size=32` (8,188 MiB available):**
+  - `resnet18 (fp32)`: 269.1 MiB (`gpu_ms=20.436 ms`)
+  - `resnet50 (fp16)`: 288.4 MiB (`gpu_ms~29.5 ms`)
+  - `vit_b_16 (fp16)`: 524.8 MiB (`gpu_ms=93.024 ms`)
+
 ## [Phase 1] - Foundations and Hygiene (2026-12-03)
 - Restructured codebase into `src/dbserve/` package with `pyproject.toml` entry points (`dbserve-server`, `dbserve-bench`) and backward-compatible import shims in `src/`.
 - Replaced ad-hoc dictionary config loading with `pydantic-settings` (`src/dbserve/config.py`) supporting defaults -> YAML (`CONFIG_PATH`) -> environment variable precedence and range validation.

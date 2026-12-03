@@ -1,0 +1,22 @@
+server:
+  host: "127.0.0.1"
+  port: 8000
+  workers: 1
+
+batching:
+  mode: "adaptive"
+  fixed_batch_size: 8
+  max_batch_size: 16
+  max_wait_ms: 20.0
+  max_queue_size: 512
+  request_timeout_ms: 5000.0
+
+model:
+  name: "resnet18"
+  device: "cuda:0"
+  precision: "fp32"
+  channels_last: true
+  pinned_memory: true
+  top_k: 1
+  max_content_length_mb: 10
+  preprocess_workers: 4
