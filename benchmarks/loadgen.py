@@ -201,7 +201,7 @@ def run_load(
                 duration_sec=duration_sec,
                 seed=seed,
             )
-        worker_count = max(concurrency, 64)
+        worker_count = min(256, max(concurrency, 64, int(max(rate_rps, high_rate_rps) * 2)))
         t_start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=worker_count) as ex:
             futs = [ex.submit(send_one, i, t_start + off) for i, off in enumerate(offsets)]

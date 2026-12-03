@@ -167,8 +167,11 @@ def analyze_directory(
             slo_viol_rate = None
             goodput_mean = tput_mean
 
-        # Join optional GPU log if present in trial dir
-        gpu_candidates = list(Path(str(grp["_dir"].iloc[0])).glob("*gpu*.csv"))
+        # Join optional GPU log matching this model & policy if present in trial dir
+        trial_dir = Path(str(grp["_dir"].iloc[0]))
+        gpu_candidates = list(trial_dir.glob(f"*{model_name}_{mode}_gpu.csv")) or list(
+            trial_dir.glob(f"*{mode}_gpu.csv")
+        )
         gpu_stats = _join_gpu_telemetry(gpu_candidates[0] if gpu_candidates else None, None, None)
 
         summary_rows.append(

@@ -129,12 +129,18 @@ class SLOAwarePolicy:
         )
 
     def observe(self, batch_size: int, gpu_ms: float, e2e_ms: list[float]) -> None:
-        """Refine online GPU time prediction using EWMA of prediction residuals."""
-        base = self.intercept_ms + self.slope_ms * max(1, batch_size)
-        residual = gpu_ms - base
-        self.residual_ewma_ms = (
-            self.ewma_alpha * residual + (1.0 - self.ewma_alpha) * self.residual_ewma_ms
-        )
+        """Refine online GPU time prediction using bounded EWMA of prediction residuals.
+
+        Outliers (> 3x profiled baseline, e.g. cold-start jitter) are ignored and the
+        residual is clamped relative to the offline profile so transient spikes cannot
+        push predict_gpu_ms(1) above slo_ms and trigger a permanent load-shedding lockout.
+        """
+        base = max(0.5, self.intercept_ms + self.slope_ms * max(1, batch_size))
+        if gpu_ms > 3.0 * base:
+            return
+        residual = max(-0.35 * base, min(gpu_ms - base, 0.5 * base))
+        updated = self.ewma_alpha * residual + (1.0 - self.ewma_alpha) * self.residual_ewma_ms
+        self.residual_ewma_ms = max(-0.35 * base, min(updated, 0.5 * base))
         self.ewma_gpu_ms = (
             gpu_ms
             if self.ewma_gpu_ms == 0.0

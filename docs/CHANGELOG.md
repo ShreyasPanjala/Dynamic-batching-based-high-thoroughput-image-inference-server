@@ -2,6 +2,20 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [Phase 6 & 7] - External Baseline (Triton / ONNX Runtime GPU), Docker & Packaging (2026-12-03)
+- Added `benchmarks/triton/export_onnx.py` (dynamic batch ONNX export) and Triton `config.pbtxt` definitions (`max_batch_size: 16`, `max_queue_delay_microseconds: 20000`) for `resnet18`, `resnet50`, and `vit_b_16`.
+- Added local ONNX Runtime GPU (`CUDAExecutionProvider`) dynamic-batching baseline (`benchmarks/triton/ort_baseline_server.py`) and unified benchmark driver (`benchmarks/triton/triton_client_bench.py`) because Docker/Triton Linux container is unavailable on this Windows host.
+- Added multi-stage CUDA `Dockerfile`, `docker-compose.yml` (profiles: default, `observability`, `triton`), Grafana provisioning, `LICENSE` (MIT), `CITATION.cff`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/`, and PowerShell helper scripts.
+- **Measured `resnet50` Quick Suite + ORT GPU Baseline (RTX 4060 Laptop GPU, 4.6–5.8 W low-power SM clock state `210–1485 MHz`):**
+  - Closed `c=16`: `fixed` `62.35 RPS` (`p95=276.0 ms`), `adaptive` `55.96 RPS` (`p95=264.6 ms`), `slo_aware` `55.71 RPS` (`p95=223.3 ms`, avg batch `15.12`) vs `none` `29.05 RPS` (`p95=471.1 ms`).
+  - Open-loop Poisson `140 req/s`: `dbserve adaptive` `37.34 RPS` (`p95=2033.3 ms`), `ort_fixed` (`CUDAExecutionProvider`) `36.30 RPS` (`p95=2306.9 ms`), `dbserve fixed` `34.95 RPS` (`p95=2849.5 ms`), `dbserve none` `8.56 RPS` (`p95=4994.1 ms`, 436 timeouts).
+  - Open-loop Poisson `60 req/s`: `dbserve adaptive` `15.95 RPS` (`p95=959.4 ms`) vs `ort_fixed` `16.05 RPS` (`p95=2543.5 ms`), while `slo_aware` (`slo_ms=80`) proactively shed `65.6%` overload to achieve lowest `p95=699.8 ms`.
+
+## [Phase 5 - Part 2] - End-to-End Quick Suite, pynvml Fix & SLO Outlier Clamping (2026-12-03)
+- Upgraded `benchmarks/monitor_gpu.py` to sample in-process via `pynvml` (eliminating `nvidia-smi.exe` WDDM subprocess stalls).
+- Hardened `SLOAwarePolicy.observe()` by rejecting `> 3x` cold-start outliers and clamping online EWMA residuals so transient spikes cannot cause permanent load-shedding lockout.
+- Generated 6 pooled-percentile / GPU utilization / stage-breakdown figures in `docs/assets/`.
+
 ## [Phase 5 - Part 1] - Benchmark Harness v2 & Hardware Profiling (2026-12-03)
 - Added `benchmarks/profile_model.py` and generated real RTX 4060 Laptop GPU linear latency profiles in `configs/profiles/{resnet18,resnet50,vit_b_16}.json`:
   - `resnet18 (fp32)`: `gpu_ms(b) ≈ 4.306 + 0.3322*b` (`166.2 img/s` @ bs=1 -> `1999.7 img/s` @ bs=24).

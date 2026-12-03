@@ -113,6 +113,10 @@ def test_slo_aware_policy_dispatch_and_load_shed(tmp_path: Path) -> None:
     p.observe(batch_size=4, gpu_ms=12.0, e2e_ms=[14.0] * 4)
     assert p.predict_gpu_ms(4) > before
 
+    # Cold-start outlier (> 3x baseline) must not trigger permanent shed lockout
+    p.observe(batch_size=1, gpu_ms=500.0, e2e_ms=[505.0])
+    assert p.predict_gpu_ms(1) < 10.0
+
 
 @pytest.mark.asyncio
 async def test_property_fifo_and_exact_once_across_all_modes() -> None:

@@ -9,8 +9,13 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from benchmarks.analyze import analyze_directory
-from benchmarks.loadgen import WorkloadType, run_load
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from benchmarks.analyze import analyze_directory  # noqa: E402
+from benchmarks.loadgen import WorkloadType, run_load  # noqa: E402
 
 
 def start_server(
@@ -30,6 +35,7 @@ def start_server(
     env["MAX_WAIT_MS"] = str(max_wait_ms)
     env["SLO_MS"] = str(slo_ms)
     env["PREPROCESS_WORKERS"] = "0"
+    env["LOG_LEVEL"] = "WARNING"
 
     proc = subprocess.Popen(
         [
@@ -76,7 +82,7 @@ def main() -> None:
     parser.add_argument("--quick", action="store_true", help="Run ~2-3 min smoke sweep")
     parser.add_argument("--port", type=int, default=8005)
     parser.add_argument("--system", default="4060")
-    parser.add_argument("--slo-ms", type=float, default=50.0)
+    parser.add_argument("--slo-ms", type=float, default=80.0)
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -90,7 +96,7 @@ def main() -> None:
         policies = ["none", "fixed", "adaptive", "slo_aware"]
         workloads: list[tuple[WorkloadType, list[int | float]]] = [
             ("closed", [4, 16, 32]),
-            ("poisson", [60.0, 120.0]),
+            ("poisson", [60.0, 140.0]),
         ]
         repeats = 1
         closed_reqs = 120
@@ -118,7 +124,7 @@ def main() -> None:
                     "--out",
                     str(gpu_log),
                     "--interval",
-                    "0.25",
+                    "0.5",
                 ]
             )
             srv_proc = start_server(

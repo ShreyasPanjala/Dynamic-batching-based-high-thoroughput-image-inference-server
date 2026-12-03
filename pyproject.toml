@@ -45,8 +45,8 @@ bench = [
 ]
 onnx = [
     "onnx>=1.16",
-    "onnxruntime-gpu>=1.18; platform_system != 'Darwin'",
-    "onnxruntime>=1.18; platform_system == 'Darwin'",
+    "onnxruntime-gpu>=1.19,<1.22; platform_system != 'Darwin'",
+    "onnxruntime>=1.19,<1.22; platform_system == 'Darwin'",
 ]
 
 [project.scripts]
