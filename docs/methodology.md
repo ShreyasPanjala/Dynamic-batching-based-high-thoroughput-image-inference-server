@@ -1,59 +1,30 @@
 # Experimental Methodology & Evaluation Protocol
 
-This document details the benchmarking framework, statistical procedures, and evaluation guidelines used to assess the inference server.
+This document defines the workloads, instrumentation boundaries, statistical methods, and external baseline setup for evaluating `dbserve` on a single NVIDIA RTX 4060 Laptop GPU (8 GB VRAM).
 
-## 1. Experimental Design
+## 1. Workloads (`benchmarks/loadgen.py`)
 
-The primary research question is: **How do different batch scheduling strategies impact throughput and latency under varying levels of client concurrency on laptop-class NVIDIA GPUs?**
+1. **Closed-loop (`--workload closed`)**: $N \in \{1, 4, 16, 32\}$ concurrent client threads each issue a new request immediately after receiving the prior response. Retained for baseline comparability.
+2. **Open-loop Poisson (`--workload poisson`)**: Independent exponential inter-arrival times at offered rate $\lambda$ req/s, decoupling arrival rate from server service latency so queue build-up and overload are measured realistically.
+3. **Bursty Two-State MMPP (`--workload mmpp`)**: Markov-Modulated Poisson Process alternating between low-rate and high-rate burst states with exponential dwell times.
 
-### Evaluated Policies
+Warm-up requests are excluded from all timing and throughput calculations.
 
-1. **`none` (Baseline Sequential)**:
-   - Each request is dispatched individually to the GPU as soon as it arrives.
-   - Batch size is strictly 1.
-   - Provides minimal queue delay for isolated requests, but underutilizes GPU parallel compute cores.
-
-2. **`fixed` (Static Dynamic Batching)**:
-   - Batches requests up to `fixed_batch_size` (default 8).
-   - If fewer requests than `fixed_batch_size` are queued, the server waits up to `max_wait_ms` (default 20 ms) before dispatching whatever requests have arrived.
-
-3. **`adaptive` (Queue-Pressure Dynamic Batching)**:
-   - Dynamically scales target batch size according to instantaneous queue backlog:
-     - $Q \le 2 \implies \text{Target} = 1$ (prioritize low latency for sparse arrivals).
-     - $2 < Q \le 8 \implies \text{Target} = 8$ (moderate throughput).
-     - $Q > 8 \implies \text{Target} = 16$ (maximize GPU compute efficiency under high backlog).
-   - Backlog items are greedily collected to prevent queue starvation.
-
----
-
-## 2. Benchmark Metrics & Instrumentation
-
-| Metric | Measurement Boundary | Unit | Purpose |
-| :--- | :--- | :--- | :--- |
-| **Throughput** | Client-side: $\frac{\text{Successes}}{\text{Duration}}$ | req/s | Measures sustained request processing rate |
-| **Client Latency** | Client-side: $T_{\text{response}} - T_{\text{dispatch}}$ | ms | Full round-trip user experience |
-| **Queue Time** | Server-side: $T_{\text{dispatch}} - T_{\text{enqueued}}$ | ms | Time spent in queue and batch collection |
-| **GPU Kernel Time** | Device-side: `cudaEventElapsedTime` | ms | Pure PyTorch forward pass duration on CUDA |
-| **Server Batch Time** | Server-side: Wall clock of `model.infer` | ms | Host stacking, PCIe transfer, inference, D2H |
-| **Observed Batch Size** | Server-side: $\text{len}(\text{batch})$ | count | Realized batch density |
-
-### Timing Boundary Dissection
+## 2. Measurement Boundaries
 
 ```text
 [-------------------------- Client Latency (latency_ms) ---------------------------]
-| HTTP Loopback | Image Decode | [--- Queue Time ---] | [--- Server Batch Time ---] |
-                                                      | PCIe | [GPU Kernel] | D2H  |
+| HTTP / Multipart | [preprocess_ms] | [queue_wait_ms] | [---- server_batch_ms ----] |
+                                                         | h2d_ms | gpu_ms | post_ms |
 ```
 
-- **Warm-up Requests**: Before every benchmark run, 30 unrecorded warm-up requests are executed to initialize PyTorch JIT kernels and ramp the GPU out of low-power P8 idle states.
-- **Percentiles**: p50, p95, and p99 latencies are computed using standard linear interpolation percentiles.
+- **Throughput**: Successful HTTP `200` responses divided by total measurement duration (req/s).
+- **Goodput at SLO**: Successful responses completing with client `latency_ms <= slo_ms` divided by duration.
+- **Shed Rate**: Fraction of requests proactively rejected with HTTP `503` by `slo_aware`.
+- **Pooled Percentiles (`benchmarks/analyze.py`)**: Raw per-request latencies from all trial `.csv` files in a condition are pooled before computing `p50`, `p95`, and `p99` (never averaging per-trial percentiles). Throughput confidence intervals use the Student-$t$ interval across trial repeats.
+- **GPU Telemetry (`benchmarks/monitor_gpu.py`)**: Samples GPU compute utilization, memory used, temperature, power draw, and SM clocks in-process via `pynvml` at 0.5 s intervals (avoiding `nvidia-smi.exe` WDDM subprocess stalls).
 
----
+## 3. External Baseline (`benchmarks/triton/`)
 
-## 3. Multi-Laptop Hardware Protocol
-
-When comparing hardware (e.g. RTX 4060 Laptop GPU vs. RTX 5060 Laptop GPU):
-1. **Operating Mode**: Laptop must be connected to continuous AC power with Windows Performance Mode set to "Best Performance".
-2. **Thermal Stability**: Ensure fans and cooling are consistent; thermal throttling can dominate inter-GPU variance.
-3. **Identical Payload**: Use the identical `test_images/synthetic.jpg` image bytes and configuration across all tests.
-4. **Metadata Preservation**: Run `python benchmarks/system_info.py` on each machine and verify driver and PyTorch version alignment before running tests.
+- `export_onnx.py` exports `resnet18`, `resnet50`, or `vit_b_16` to ONNX with dynamic batch axis (`config.pbtxt` configured with `max_batch_size: 16`, `preferred_batch_size: [4, 8, 16]`, `max_queue_delay_microseconds: 20000`).
+- Because Docker and NVIDIA Triton Linux containers are unavailable on the local Windows host without Docker Desktop / WSL2 setup, `ort_baseline_server.py` provides an ONNX Runtime GPU (`CUDAExecutionProvider`) baseline wrapped in the identical dynamic-batching scheduler (`max_batch=16, max_wait_ms=20`) and driven with identical seeded Poisson traffic via `triton_client_bench.py`.

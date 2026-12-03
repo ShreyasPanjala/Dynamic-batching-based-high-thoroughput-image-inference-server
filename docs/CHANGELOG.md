@@ -2,6 +2,12 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [v1.0.0 - Phase 8] - Final Documentation, Technical Report & Release (2026-12-03)
+- Rewrote `README.md` with headline throughput-vs-p95 plot, badges, Windows PowerShell and Docker quickstarts, Mermaid architecture diagram, policy descriptions, API reference, real `resnet50` + ONNX Runtime GPU results, and honest limitations.
+- Wrote `docs/REPORT.md` (complete coursework and portfolio technical report with bug-fix case study appendix).
+- Updated `docs/architecture.md`, `docs/methodology.md`, and `docs/limitations.md` to reflect `dbserve` v1.0.0.
+- Added `docs/INTERVIEW_NOTES.md` and `docs/COMPLETION_REPORT.md`.
+
 ## [Phase 6 & 7] - External Baseline (Triton / ONNX Runtime GPU), Docker & Packaging (2026-12-03)
 - Added `benchmarks/triton/export_onnx.py` (dynamic batch ONNX export) and Triton `config.pbtxt` definitions (`max_batch_size: 16`, `max_queue_delay_microseconds: 20000`) for `resnet18`, `resnet50`, and `vit_b_16`.
 - Added local ONNX Runtime GPU (`CUDAExecutionProvider`) dynamic-batching baseline (`benchmarks/triton/ort_baseline_server.py`) and unified benchmark driver (`benchmarks/triton/triton_client_bench.py`) because Docker/Triton Linux container is unavailable on this Windows host.
