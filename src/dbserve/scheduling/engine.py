@@ -3,15 +3,28 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
+
+from dbserve.scheduling.adaptive import AdaptivePolicy
+from dbserve.scheduling.base import BatchPolicy, QueueState
+from dbserve.scheduling.fixed import FixedPolicy
+from dbserve.scheduling.none import NonePolicy
+from dbserve.scheduling.slo_aware import SLOAwarePolicy
 
 
 class InferenceBackend(Protocol):
     def infer(
         self, tensors: list[Any]
     ) -> tuple[list[dict[str, Any]], float] | list[dict[str, Any]]: ...
+
+
+class LoadShedError(RuntimeError):
+    """Raised when a request is proactively shed because its SLO deadline cannot be met."""
 
 
 @dataclass
@@ -25,8 +38,35 @@ class Request:
     cancelled: bool = False
 
 
+def build_policy(
+    mode: str,
+    *,
+    fixed_size: int = 8,
+    max_batch: int = 16,
+    max_wait_ms: float = 20.0,
+    slo_ms: float = 50.0,
+    slo_safety_margin_ms: float = 2.0,
+    profile_path: str | None = None,
+) -> BatchPolicy:
+    """Instantiate a BatchPolicy from configuration parameters."""
+    if mode == "none":
+        return NonePolicy()
+    if mode == "fixed":
+        return FixedPolicy(fixed_size=fixed_size, max_batch=max_batch, max_wait_ms=max_wait_ms)
+    if mode == "adaptive":
+        return AdaptivePolicy(max_batch=max_batch, max_wait_ms=max_wait_ms)
+    if mode == "slo_aware":
+        return SLOAwarePolicy(
+            max_batch=max_batch,
+            slo_ms=slo_ms,
+            safety_margin_ms=slo_safety_margin_ms,
+            profile_path=profile_path,
+        )
+    raise ValueError("mode must be one of: 'none', 'fixed', 'adaptive', 'slo_aware'")
+
+
 class Scheduler:
-    """Asynchronous Dynamic Batching Scheduler with backpressure, timeouts, and cancellation."""
+    """Asynchronous Dynamic Batching Scheduler with pluggable BatchPolicy."""
 
     def __init__(
         self,
@@ -36,14 +76,36 @@ class Scheduler:
         max_batch: int = 16,
         max_wait_ms: float = 20.0,
         max_queue: int = 512,
+        slo_ms: float = 50.0,
+        slo_safety_margin_ms: float = 2.0,
+        profile_path: str | None = None,
+        policy: BatchPolicy | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
-        if mode not in ("none", "fixed", "adaptive", "slo_aware"):
-            raise ValueError("mode must be one of: 'none', 'fixed', 'adaptive', 'slo_aware'")
+        resolved_profile = profile_path
+        if resolved_profile is None and mode == "slo_aware":
+            model_name = getattr(model, "model_name", None)
+            if model_name:
+                candidate = Path("configs") / "profiles" / f"{model_name}.json"
+                if candidate.exists():
+                    resolved_profile = str(candidate)
+
+        self.policy: BatchPolicy = policy or build_policy(
+            mode,
+            fixed_size=fixed_size,
+            max_batch=max_batch,
+            max_wait_ms=max_wait_ms,
+            slo_ms=slo_ms,
+            slo_safety_margin_ms=slo_safety_margin_ms,
+            profile_path=resolved_profile,
+        )
         self.model = model
         self.mode = mode
         self.fixed_size = fixed_size
-        self.max_batch = max_batch
+        self.max_batch = max(1, max_batch)
         self.wait = max_wait_ms / 1000.0
+        self.slo_ms = slo_ms
+        self._clock: Callable[[], float] = clock or time.perf_counter
         self.queue: asyncio.Queue[Request] = asyncio.Queue(maxsize=max_queue)
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.task: asyncio.Task[None] | None = None
@@ -55,6 +117,9 @@ class Scheduler:
         self.cancelled_total = 0
         self.closed = False
         self._in_flight: asyncio.Future[Any] | None = None
+        self._last_arrival: float | None = None
+        self.ewma_arrival_rps: float = 0.0
+        self.ewma_gpu_ms: float = 0.0
 
     async def start(self) -> None:
         """Start the background batching worker."""
@@ -78,6 +143,15 @@ class Scheduler:
                 item.future.set_exception(RuntimeError("Server shutting down"))
         self.executor.shutdown(wait=True)
 
+    def _effective_arrival_rps(self, now: float) -> float:
+        """Decay EWMA arrival rate during idle periods so cold singletons do not wait."""
+        if self._last_arrival is None:
+            return 0.0
+        idle_s = now - self._last_arrival
+        if idle_s > max(0.2, 5.0 * self.wait):
+            return 0.0
+        return self.ewma_arrival_rps
+
     async def submit(
         self,
         tensor: Any,
@@ -87,15 +161,26 @@ class Scheduler:
         timeout_ms: float | None = None,
         deadline_ms: float | None = None,
     ) -> dict[str, Any]:
-        """Submit a preprocessed tensor to the inference queue with optional timeout."""
+        """Submit a preprocessed tensor to the inference queue with optional timeout/deadline."""
         if self.closed:
             raise RuntimeError("Server is shutting down")
         loop = asyncio.get_running_loop()
+        now = self._clock()
+
+        if self._last_arrival is not None:
+            dt = max(now - self._last_arrival, 1e-4)
+            if dt > 1.0:
+                self.ewma_arrival_rps = 1.0 / dt
+            else:
+                inst_rps = 1.0 / dt
+                self.ewma_arrival_rps = 0.25 * inst_rps + 0.75 * self.ewma_arrival_rps
+        self._last_arrival = now
+
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         item = Request(
             tensor=tensor,
             future=fut,
-            enqueued=time.perf_counter(),
+            enqueued=now,
             preprocess_ms=preprocess_ms,
             request_id=request_id,
             deadline_ms=deadline_ms,
@@ -120,11 +205,11 @@ class Scheduler:
             raise
 
     def _target(self, pending: int) -> int:
-        """Determine target batch size based on queue depth."""
+        """Compatibility helper exposing instantaneous target batch size."""
         if self.mode == "none":
             return 1
         if self.mode == "fixed":
-            return self.fixed_size
+            return min(self.fixed_size, self.max_batch)
         if pending <= 2:
             return 1
         if pending <= 8:
@@ -156,108 +241,153 @@ class Scheduler:
                 return item
         return None
 
-    async def _worker(self) -> None:
-        """Core batch aggregation and dispatch loop."""
+    async def _execute_batch(self, batch: list[Request]) -> None:
+        """Execute a gathered batch on the single worker thread and resolve futures."""
+        active_batch = [r for r in batch if not r.cancelled and not r.future.done()]
+        if not active_batch:
+            return
+
         loop = asyncio.get_running_loop()
-        while not self.closed:
-            first = await self._next_active()
-            if first is None:
-                continue
-            batch: list[Request] = [first]
-
-            if self.mode == "none":
-                target = 1
-            elif self.mode == "fixed":
-                target = self.fixed_size
-            else:
-                target = self._target(1 + self.queue.qsize())
-
-            while len(batch) < target:
-                nxt = self._pop_nowait_active()
-                if nxt is None:
-                    break
-                batch.append(nxt)
-
-            if self.mode != "none" and len(batch) < target:
-                deadline = time.perf_counter() + self.wait
-                while len(batch) < target:
-                    nxt = self._pop_nowait_active()
-                    if nxt is not None:
-                        batch.append(nxt)
-                        continue
-                    remaining = deadline - time.perf_counter()
-                    if remaining <= 0:
-                        break
-                    nxt = await self._next_active(timeout=remaining)
-                    if nxt is None:
-                        break
-                    batch.append(nxt)
-
-            active_batch = [r for r in batch if not r.cancelled and not r.future.done()]
-            if not active_batch:
-                continue
-
-            start = time.perf_counter()
-            try:
-                if hasattr(self.model, "infer_timed"):
-                    exec_fut = loop.run_in_executor(
-                        self.executor,
-                        self.model.infer_timed,
-                        [r.tensor for r in active_batch],
-                    )
-                    self._in_flight = exec_fut
-                    results, timings = await exec_fut
-                    self._in_flight = None
-                    end = time.perf_counter()
-                    server_batch_ms = timings.get(
-                        "server_batch_ms", round((end - start) * 1000.0, 3)
-                    )
-                    gpu_time_ms = timings.get("gpu_ms", server_batch_ms)
-                    h2d_ms = timings.get("h2d_ms", 0.0)
-                    post_ms = timings.get("postprocess_ms", 0.0)
-                else:
-                    exec_fut = loop.run_in_executor(
-                        self.executor,
-                        self.model.infer,
-                        [r.tensor for r in active_batch],
-                    )
-                    self._in_flight = exec_fut
-                    infer_out = await exec_fut
-                    self._in_flight = None
-                    end = time.perf_counter()
-                    server_batch_ms = round((end - start) * 1000.0, 3)
-                    h2d_ms = 0.0
-                    post_ms = 0.0
-                    if isinstance(infer_out, tuple) and len(infer_out) == 2:
-                        results, gpu_time_ms = infer_out
-                    else:
-                        results = infer_out
-                        gpu_time_ms = server_batch_ms
-
-                self.total += len(active_batch)
-                self.batches += 1
-                self.batch_hist[len(active_batch)] = self.batch_hist.get(len(active_batch), 0) + 1
-
-                for r, pred in zip(active_batch, results, strict=True):
-                    if not r.future.done() and not r.cancelled:
-                        queue_ms = round((start - r.enqueued) * 1000.0, 3)
-                        server_total_ms = round(r.preprocess_ms + queue_ms + server_batch_ms, 3)
-                        r.future.set_result(
-                            {
-                                **pred,
-                                "batch_size": len(active_batch),
-                                "preprocess_ms": round(r.preprocess_ms, 3),
-                                "queue_ms": queue_ms,
-                                "h2d_ms": h2d_ms,
-                                "gpu_batch_ms": gpu_time_ms,
-                                "postprocess_ms": post_ms,
-                                "server_batch_ms": server_batch_ms,
-                                "server_total_ms": server_total_ms,
-                                "request_id": r.request_id,
-                            }
-                        )
-            except Exception as exc:
+        start = self._clock()
+        try:
+            if hasattr(self.model, "infer_timed"):
+                exec_fut = loop.run_in_executor(
+                    self.executor,
+                    self.model.infer_timed,
+                    [r.tensor for r in active_batch],
+                )
+                self._in_flight = exec_fut
+                results, timings = await exec_fut
                 self._in_flight = None
-                for r in active_batch:
-                    if not r.future.done():
-                        r.future.set_exception(exc)
+                end = self._clock()
+                server_batch_ms = timings.get("server_batch_ms", round((end - start) * 1000.0, 3))
+                gpu_time_ms = timings.get("gpu_ms", server_batch_ms)
+                h2d_ms = timings.get("h2d_ms", 0.0)
+                post_ms = timings.get("postprocess_ms", 0.0)
+            else:
+                exec_fut = loop.run_in_executor(
+                    self.executor,
+                    self.model.infer,
+                    [r.tensor for r in active_batch],
+                )
+                self._in_flight = exec_fut
+                infer_out = await exec_fut
+                self._in_flight = None
+                end = self._clock()
+                server_batch_ms = round((end - start) * 1000.0, 3)
+                h2d_ms = 0.0
+                post_ms = 0.0
+                if isinstance(infer_out, tuple) and len(infer_out) == 2:
+                    results, gpu_time_ms = infer_out
+                else:
+                    results = infer_out
+                    gpu_time_ms = server_batch_ms
+
+            self.total += len(active_batch)
+            self.batches += 1
+            self.batch_hist[len(active_batch)] = self.batch_hist.get(len(active_batch), 0) + 1
+            self.ewma_gpu_ms = (
+                gpu_time_ms
+                if self.ewma_gpu_ms == 0.0
+                else (0.2 * gpu_time_ms + 0.8 * self.ewma_gpu_ms)
+            )
+            e2e_ms = [(end - r.enqueued) * 1000.0 for r in active_batch]
+            self.policy.observe(len(active_batch), gpu_time_ms, e2e_ms)
+
+            for r, pred in zip(active_batch, results, strict=True):
+                if not r.future.done() and not r.cancelled:
+                    queue_ms = round((start - r.enqueued) * 1000.0, 3)
+                    server_total_ms = round(r.preprocess_ms + queue_ms + server_batch_ms, 3)
+                    r.future.set_result(
+                        {
+                            **pred,
+                            "batch_size": len(active_batch),
+                            "preprocess_ms": round(r.preprocess_ms, 3),
+                            "queue_ms": queue_ms,
+                            "h2d_ms": h2d_ms,
+                            "gpu_batch_ms": gpu_time_ms,
+                            "postprocess_ms": post_ms,
+                            "server_batch_ms": server_batch_ms,
+                            "server_total_ms": server_total_ms,
+                            "request_id": r.request_id,
+                        }
+                    )
+        except Exception as exc:
+            self._in_flight = None
+            for r in active_batch:
+                if not r.future.done():
+                    r.future.set_exception(exc)
+
+    async def _worker(self) -> None:
+        """Core policy-driven batch aggregation and dispatch loop."""
+        pending: deque[Request] = deque()
+        while not self.closed:
+            if not pending:
+                first = await self._next_active()
+                if first is None:
+                    continue
+                pending.append(first)
+
+            # Greedily drain any immediately available items from the queue
+            while (nxt := self._pop_nowait_active()) is not None:
+                pending.append(nxt)
+
+            # Drop any items cancelled while waiting
+            pending = deque(r for r in pending if not r.cancelled and not r.future.done())
+            if not pending:
+                continue
+
+            now = self._clock()
+            ages_ms = tuple(max(0.0, (now - r.enqueued) * 1000.0) for r in pending)
+            deadlines_ms = tuple(r.deadline_ms for r in pending)
+            earliest_dl = min((dl if dl is not None else self.slo_ms) for dl in deadlines_ms)
+            state = QueueState(
+                queue_len=len(pending),
+                oldest_age_ms=ages_ms[0],
+                earliest_deadline_ms=earliest_dl,
+                ewma_arrival_rps=self._effective_arrival_rps(now),
+                request_ages_ms=ages_ms,
+                request_deadlines_ms=deadlines_ms,
+            )
+
+            decision = self.policy.should_dispatch(state, now)
+
+            if decision.shed_indices:
+                shed_set = set(decision.shed_indices)
+                kept: deque[Request] = deque()
+                for idx, req in enumerate(pending):
+                    if idx in shed_set:
+                        self.shed_total += 1
+                        if not req.future.done():
+                            req.future.set_exception(
+                                LoadShedError("Request shed: SLO deadline cannot be met")
+                            )
+                    else:
+                        kept.append(req)
+                pending = kept
+
+            if not pending:
+                continue
+
+            if decision.dispatch_now:
+                take = min(len(pending), max(1, min(decision.target_batch_size, self.max_batch)))
+                batch = [pending.popleft() for _ in range(take)]
+                await self._execute_batch(batch)
+                continue
+
+            # Wait up to policy wait_timeout_ms for another arrival
+            wait_s = max(0.0, decision.wait_timeout_ms / 1000.0)
+            if wait_s <= 0.0:
+                take = min(len(pending), max(1, min(decision.target_batch_size, self.max_batch)))
+                batch = [pending.popleft() for _ in range(take)]
+                await self._execute_batch(batch)
+                continue
+
+            arrived = await self._next_active(timeout=wait_s)
+            if arrived is not None:
+                pending.append(arrived)
+            elif pending:
+                # Timeout reached while waiting: dispatch current pending batch immediately
+                take = min(len(pending), max(1, min(decision.target_batch_size, self.max_batch)))
+                batch = [pending.popleft() for _ in range(take)]
+                await self._execute_batch(batch)

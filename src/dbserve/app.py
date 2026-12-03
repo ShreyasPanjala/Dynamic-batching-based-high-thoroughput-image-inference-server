@@ -63,6 +63,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_batch=cfg.max_batch_size,
             max_wait_ms=cfg.max_wait_ms,
             max_queue=cfg.max_queue_size,
+            slo_ms=cfg.slo_ms,
+            slo_safety_margin_ms=cfg.slo_safety_margin_ms,
+            profile_path=cfg.profile_path,
         )
         application.state.settings = cfg
         application.state.preprocessor = preprocessor
@@ -138,6 +141,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             shed_total=s.shed_total,
             timeout_total=s.timeout_total,
             cancelled_total=s.cancelled_total,
+            ewma_arrival_rps=round(s.ewma_arrival_rps, 2),
+            ewma_gpu_ms=round(s.ewma_gpu_ms, 3),
         )
 
     @application.post("/predict", response_model=PredictResponse)

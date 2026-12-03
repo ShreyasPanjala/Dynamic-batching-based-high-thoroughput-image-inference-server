@@ -2,6 +2,13 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [Phase 3] - Scheduling Policies & SLO-Aware Scheduler (2026-12-03)
+- Defined `BatchPolicy` protocol, `QueueState`, and `DispatchDecision` in `src/dbserve/scheduling/base.py`.
+- Refactored scheduling into pluggable policy modules: `none.py`, `fixed.py`, `adaptive.py`, and `slo_aware.py` wired through `engine.py`.
+- Added arrival-rate EWMA tracking in `Scheduler` and `AdaptivePolicy` so staggered request streams coalesce cleanly without collapsing to batch size 1.
+- Implemented `SLOAwarePolicy` (`slo_aware`): linear latency model `gpu_ms(b) ≈ a + c*b` with online EWMA residual correction, deadline slack checks, optional per-request `X-Deadline-Ms` headers, and proactive HTTP `503` load shedding when deadlines cannot be met.
+- Added `configs/slo_aware.yaml`, updated `GET /stats` with `ewma_arrival_rps` and `ewma_gpu_ms`, updated `docs/architecture.md` with pseudocode and timing diagram, and added `tests/test_policies.py` covering property invariants and regressions.
+
 ## [Phase 2] - Preprocessing Offload, GPU Optimization & Lifecycle Hardening (2026-12-03)
 - Added `src/dbserve/preprocess.py`: off-event-loop `ProcessPoolExecutor` / `ThreadPoolExecutor` image decode + resize + crop returning compact CHW `uint8` tensors; float conversion and ImageNet normalization moved onto the GPU.
 - Added `src/dbserve/models/registry.py` and bundled `imagenet_classes.json`: supports `resnet18`, `resnet50`, and `vit_b_16` with `top_k` probabilities.

@@ -102,3 +102,48 @@ flowchart TD
 | Image Decoding & Transforms | Default Async Thread Pool | `asyncio.to_thread` |
 | GPU Stacking & Inference | Inference Worker Thread | `ThreadPoolExecutor(max_workers=1)` |
 | GPU Kernel Timing | NVIDIA CUDA Hardware | `torch.cuda.Event` & `torch.cuda.synchronize()` |
+
+---
+
+## 4. Scheduling Policies & `slo_aware` Design
+
+All schedulers implement `BatchPolicy` (`src/dbserve/scheduling/base.py`) over `QueueState(queue_len, oldest_age_ms, earliest_deadline_ms, ewma_arrival_rps)`:
+
+1. **`none`**: Dispatches every arriving request immediately with batch size 1.
+2. **`fixed`**: Greedily drains up to `min(fixed_size, max_batch)` already-queued requests (preventing backlog collapse) and waits up to `max_wait_ms` before dispatching a partial batch.
+3. **`adaptive`**: Scales target batch size by queue depth (`<=2 -> 1`, `<=8 -> 8`, `>8 -> max_batch`), augmented by an arrival-rate EWMA (`ewma_arrival_rps >= 25`) so staggered streams coalesce instead of collapsing to batch size 1.
+4. **`slo_aware`**: Models GPU batch latency as $\hat{t}_{\text{gpu}}(b) = a + c \cdot b + \epsilon_{\text{ewma}}$ calibrated from offline profiling (`configs/profiles/<model>.json`) and refined online.
+
+### `slo_aware` Dispatch & Load-Shedding Pseudocode
+
+```text
+function should_dispatch(state, now):
+  for each queued request i with age a_i and deadline D_i (default slo_ms):
+    if a_i + predict_gpu_ms(1) + safety_margin > D_i:
+      mark i for load shedding (HTTP 503 Retry-After)
+
+  b = min(len(viable_requests), max_batch)
+  min_slack = min(D_i - a_i for i in viable_requests[:b])
+
+  if b >= max_batch:
+    return DISPATCH(b, reason="slo_max_batch")
+  if predict_gpu_ms(b) + safety_margin >= min_slack:
+    return DISPATCH(b, reason="slo_deadline_imminent")
+  if predict_gpu_ms(b + 1) + safety_margin > min_slack:
+    return DISPATCH(b, reason="slo_next_would_violate")
+
+  headroom = min_slack - (predict_gpu_ms(b + 1) + safety_margin)
+  return WAIT(timeout_ms=headroom)
+```
+
+### `slo_aware` Timing Budget Diagram
+
+```text
+Arrival t0                      Dispatch t_d                    SLO Deadline (t0 + slo_ms)
+|--------- oldest_age_ms --------|--- predict_gpu_ms(b) ---|margin|
+                                 |<------- slack_ms ------->|
+                                 ^
+                   Wait while slack_ms > predict_gpu_ms(b+1) + margin
+                   Shed if oldest_age_ms + predict_gpu_ms(1) + margin > D_i
+```
+
