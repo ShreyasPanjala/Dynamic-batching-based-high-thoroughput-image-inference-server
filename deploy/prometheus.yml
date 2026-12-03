@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: "dbserve"
+    static_configs:
+      - targets: ["host.docker.internal:8000", "dbserve:8000"]
+    metrics_path: "/metrics"

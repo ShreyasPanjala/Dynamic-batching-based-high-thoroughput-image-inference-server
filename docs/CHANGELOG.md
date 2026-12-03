@@ -2,6 +2,13 @@
 
 All notable changes and phase completions for the **Dynamic Batching-Based High-Throughput Image Inference Server** are documented in this file.
 
+## [Phase 4] - Observability, Prometheus Metrics & Structured Logging (2026-12-03)
+- Added `src/dbserve/metrics.py` with Prometheus counters, gauges, and histograms (`dbserve_requests_total`, `dbserve_request_latency_ms`, `dbserve_queue_wait_ms`, `dbserve_gpu_batch_ms`, `dbserve_batch_size`, `dbserve_queue_depth`, `dbserve_shed_total`, `dbserve_timeout_total`, and optional `pynvml` GPU utilization/memory gauges).
+- Exposed `GET /metrics` in Prometheus text format in `src/dbserve/app.py`.
+- Added `src/dbserve/logging.py` with structured JSON logging and `X-Request-ID` propagation/echoing.
+- Added `deploy/prometheus.yml` and pre-provisioned Grafana dashboard `deploy/grafana/dashboard.json`.
+- Added `tests/test_observability.py`.
+
 ## [Phase 3] - Scheduling Policies & SLO-Aware Scheduler (2026-12-03)
 - Defined `BatchPolicy` protocol, `QueueState`, and `DispatchDecision` in `src/dbserve/scheduling/base.py`.
 - Refactored scheduling into pluggable policy modules: `none.py`, `fixed.py`, `adaptive.py`, and `slo_aware.py` wired through `engine.py`.

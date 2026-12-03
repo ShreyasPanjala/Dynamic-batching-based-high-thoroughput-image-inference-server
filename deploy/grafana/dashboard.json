@@ -1,0 +1,57 @@
+{
+  "title": "dbserve - Dynamic Batching GPU Inference Server",
+  "uid": "dbserve-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Throughput (req/s)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum(rate(dbserve_requests_total{status=\"200\"}[30s]))", "legendFormat": "200 OK RPS" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Latency Quantiles (p50 / p95 / p99 ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(dbserve_request_latency_ms_bucket[30s])) by (le))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum(rate(dbserve_request_latency_ms_bucket[30s])) by (le))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum(rate(dbserve_request_latency_ms_bucket[30s])) by (le))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Mean Observed Batch Size",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "rate(dbserve_batch_size_sum[30s]) / clamp_min(rate(dbserve_batch_size_count[30s]), 1)", "legendFormat": "Avg Batch Size" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Queue Depth & Load Shedding",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "targets": [
+        { "expr": "dbserve_queue_depth", "legendFormat": "Queue Depth" },
+        { "expr": "rate(dbserve_shed_total[30s])", "legendFormat": "Shed / sec" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "GPU Utilization (%)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "targets": [
+        { "expr": "dbserve_gpu_utilization_percent", "legendFormat": "GPU Util %" }
+      ]
+    }
+  ]
+}

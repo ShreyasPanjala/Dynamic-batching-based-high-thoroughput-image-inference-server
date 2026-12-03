@@ -10,6 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from dbserve.metrics import (
+    BATCH_SIZE_HIST,
+    GPU_BATCH_MS,
+    QUEUE_WAIT_MS,
+    SHED_TOTAL,
+    TIMEOUT_TOTAL,
+)
 from dbserve.scheduling.adaptive import AdaptivePolicy
 from dbserve.scheduling.base import BatchPolicy, QueueState
 from dbserve.scheduling.fixed import FixedPolicy
@@ -194,6 +201,7 @@ class Scheduler:
         except TimeoutError:
             item.cancelled = True
             self.timeout_total += 1
+            TIMEOUT_TOTAL.inc()
             if not fut.done():
                 fut.cancel()
             raise
@@ -286,6 +294,8 @@ class Scheduler:
             self.total += len(active_batch)
             self.batches += 1
             self.batch_hist[len(active_batch)] = self.batch_hist.get(len(active_batch), 0) + 1
+            BATCH_SIZE_HIST.observe(len(active_batch))
+            GPU_BATCH_MS.observe(gpu_time_ms)
             self.ewma_gpu_ms = (
                 gpu_time_ms
                 if self.ewma_gpu_ms == 0.0
@@ -297,6 +307,7 @@ class Scheduler:
             for r, pred in zip(active_batch, results, strict=True):
                 if not r.future.done() and not r.cancelled:
                     queue_ms = round((start - r.enqueued) * 1000.0, 3)
+                    QUEUE_WAIT_MS.observe(queue_ms)
                     server_total_ms = round(r.preprocess_ms + queue_ms + server_batch_ms, 3)
                     r.future.set_result(
                         {
@@ -358,6 +369,7 @@ class Scheduler:
                 for idx, req in enumerate(pending):
                     if idx in shed_set:
                         self.shed_total += 1
+                        SHED_TOTAL.inc()
                         if not req.future.done():
                             req.future.set_exception(
                                 LoadShedError("Request shed: SLO deadline cannot be met")

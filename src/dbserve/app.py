@@ -12,6 +12,8 @@ from fastapi.responses import JSONResponse
 
 from dbserve import __version__
 from dbserve.config import Settings, load_settings
+from dbserve.logging import configure_logging
+from dbserve.metrics import E2E_LATENCY_MS, REQUESTS_TOTAL, render_prometheus_metrics
 from dbserve.models.runner import ImageModel
 from dbserve.preprocess import Preprocessor
 from dbserve.scheduling.engine import Scheduler
@@ -37,6 +39,7 @@ def _validate_upload_metadata(file: UploadFile) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     cfg = settings or load_settings()
+    logger = configure_logging(cfg.log_level, cfg.json_logs)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -91,6 +94,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @application.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         req_id = getattr(request.state, "request_id", None)
+        REQUESTS_TOTAL.labels(endpoint=request.url.path, status=str(exc.status_code)).inc()
+        logger.warning(
+            "Request failed",
+            extra={
+                "request_id": req_id,
+                "endpoint": request.url.path,
+                "status_code": exc.status_code,
+            },
+        )
         body = ErrorResponse(
             detail=str(exc.detail),
             code=f"HTTP_{exc.status_code}",
@@ -145,6 +157,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ewma_gpu_ms=round(s.ewma_gpu_ms, 3),
         )
 
+    @application.get("/metrics")
+    async def metrics() -> Response:
+        scheduler: Scheduler | None = getattr(application.state, "scheduler", None)
+        qdepth = scheduler.queue.qsize() if scheduler is not None else 0
+        payload, media_type = render_prometheus_metrics(
+            qdepth,
+            poll_gpu=cfg.enable_gpu_metrics,
+        )
+        return Response(content=payload, media_type=media_type)
+
     @application.post("/predict", response_model=PredictResponse)
     async def predict(
         request: Request,
@@ -178,13 +200,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         scheduler: Scheduler = application.state.scheduler
         try:
-            return await scheduler.submit(
+            result = await scheduler.submit(
                 tensor,
                 preprocess_ms=preprocess_ms,
                 request_id=req_id,
                 timeout_ms=cfg.request_timeout_ms,
                 deadline_ms=x_deadline_ms,
             )
+            REQUESTS_TOTAL.labels(endpoint="/predict", status="200").inc()
+            E2E_LATENCY_MS.observe(float(result["server_total_ms"]))
+            logger.info(
+                "Inference completed",
+                extra={
+                    "request_id": req_id,
+                    "endpoint": "/predict",
+                    "status_code": 200,
+                    "mode": scheduler.mode,
+                    "batch_size": result["batch_size"],
+                    "latency_ms": result["server_total_ms"],
+                    "gpu_ms": result["gpu_batch_ms"],
+                },
+            )
+            return result
         except asyncio.QueueFull as exc:
             raise HTTPException(
                 status_code=503,
