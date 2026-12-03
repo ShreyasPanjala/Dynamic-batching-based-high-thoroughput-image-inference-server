@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software or benchmark harness, please cite it as below."
+title: "Dynamic Batching-Based High-Throughput Image Inference Server"
+version: "1.0.0"
+date-released: "2026-12-03"
+license: "MIT"
+repository-code: "https://github.com/SujitVakkalanka1/DLAC-Project-"
+authors:
+  - family-names: "Panjala"
+    given-names: "Shreyas"
+  - family-names: "Ch"
+    given-names: "Karthikeya"
+  - family-names: "Vakkalanka"
+    given-names: "Sujit"

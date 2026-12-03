@@ -1,0 +1,74 @@
+services:
+  dbserve:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dbserve:latest
+    container_name: dbserve-server
+    ports:
+      - "8000:8000"
+    environment:
+      BATCH_MODE: ${BATCH_MODE:-adaptive}
+      MODEL_NAME: ${MODEL_NAME:-resnet50}
+      PRECISION: ${PRECISION:-fp16}
+      MAX_BATCH_SIZE: ${MAX_BATCH_SIZE:-16}
+      MAX_WAIT_MS: ${MAX_WAIT_MS:-20.0}
+      SLO_MS: ${SLO_MS:-80.0}
+      DEVICE: ${DEVICE:-cuda:0}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - torch_cache:/home/appuser/.cache/torch
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["observability"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - dbserve
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: ["observability"]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboard.json:/var/lib/grafana/dashboards/dashboard.json:ro
+    depends_on:
+      - prometheus
+
+  triton:
+    image: nvcr.io/nvidia/tritonserver:24.08-py3
+    profiles: ["triton"]
+    ports:
+      - "8001:8000"
+      - "8002:8001"
+      - "8003:8002"
+    volumes:
+      - ./benchmarks/triton/model_repository:/models:ro
+    command: ["tritonserver", "--model-repository=/models", "--strict-model-config=false"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  torch_cache:
