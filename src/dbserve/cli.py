@@ -39,13 +39,11 @@ def serve() -> None:
 
 
 def bench() -> None:
-    """CLI entrypoint forwarding to benchmarks/benchmark.py or benchmarks/loadgen.py."""
+    """CLI entrypoint forwarding to benchmarks/loadgen.py."""
     root = Path(__file__).resolve().parents[2]
-    loadgen_path = root / "benchmarks" / "loadgen.py"
-    legacy_bench = root / "benchmarks" / "benchmark.py"
-    target = loadgen_path if loadgen_path.exists() else legacy_bench
+    target = root / "benchmarks" / "loadgen.py"
     if not target.exists():
-        print("Benchmark script not found in benchmarks/", file=sys.stderr)
+        print("Benchmark script benchmarks/loadgen.py not found.", file=sys.stderr)
         sys.exit(1)
     sys.argv[0] = str(target)
     runpy.run_path(str(target), run_name="__main__")

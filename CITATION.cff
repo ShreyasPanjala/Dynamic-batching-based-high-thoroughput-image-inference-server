@@ -4,7 +4,7 @@ title: "Dynamic Batching-Based High-Throughput Image Inference Server"
 version: "1.0.0"
 date-released: "2026-12-03"
 license: "MIT"
-repository-code: "https://github.com/SujitVakkalanka1/DLAC-Project-"
+repository-code: "https://github.com/ShreyasPanjala/Dynamic-batching-based-high-thoroughput-image-inference-server"
 authors:
   - family-names: "Panjala"
     given-names: "Shreyas"
