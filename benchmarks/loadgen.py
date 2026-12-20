@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import math
+import mimetypes
 import statistics
 import threading
 import time
@@ -14,8 +15,10 @@ from typing import Any, Literal
 
 import httpx
 import numpy as np
+from PIL import Image
 
 WorkloadType = Literal["closed", "poisson", "mmpp"]
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,89 @@ class ArrivalSchedule:
     offsets_sec: list[float]
     workload: WorkloadType
     target_rps: float
+
+
+@dataclass(frozen=True)
+class ImagePayload:
+    filename: str
+    data: bytes
+    mime_type: str
+    width: int | None
+    height: int | None
+    file_size_bytes: int
+    rel_path: str
+
+
+def _guess_mime(path: Path) -> str:
+    guessed, _ = mimetypes.guess_type(path.name)
+    if guessed and guessed.startswith("image/"):
+        return guessed
+    ext = path.suffix.lower()
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".png":
+        return "image/png"
+    if ext == ".webp":
+        return "image/webp"
+    if ext == ".bmp":
+        return "image/bmp"
+    return "application/octet-stream"
+
+
+def _load_image_payload(path: Path, base_dir: Path | None = None) -> ImagePayload:
+    data = path.read_bytes()
+    width: int | None = None
+    height: int | None = None
+    try:
+        with Image.open(path) as im:
+            width, height = im.size
+    except Exception:
+        width, height = None, None
+    rel = str(path.relative_to(base_dir)) if base_dir is not None else path.name
+    return ImagePayload(
+        filename=path.name,
+        data=data,
+        mime_type=_guess_mime(path),
+        width=width,
+        height=height,
+        file_size_bytes=len(data),
+        rel_path=rel.replace("\\", "/"),
+    )
+
+
+def discover_images(
+    image_dir: Path,
+    manifest_path: Path | None = None,
+    max_images: int | None = None,
+    seed: int = 42,
+) -> list[ImagePayload]:
+    """Load image payloads deterministically from a directory or optional JSON manifest."""
+    if manifest_path is not None:
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = (
+            raw_manifest.get("items", raw_manifest)
+            if isinstance(raw_manifest, dict)
+            else raw_manifest
+        )
+        paths = [
+            image_dir / str(e["path"] if isinstance(e, dict) else e)
+            for e in entries
+            if (image_dir / str(e["path"] if isinstance(e, dict) else e)).is_file()
+        ]
+    else:
+        paths = sorted(
+            p for p in image_dir.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+
+    if not paths:
+        raise FileNotFoundError(f"No valid images found under {image_dir}")
+
+    if max_images is not None and max_images > 0 and len(paths) > max_images:
+        rng = np.random.default_rng(seed)
+        indices = sorted(int(i) for i in rng.choice(len(paths), size=max_images, replace=False))
+        paths = [paths[i] for i in indices]
+
+    return [_load_image_payload(p, base_dir=image_dir) for p in paths]
 
 
 def generate_poisson_offsets(rate_rps: float, duration_sec: float, seed: int = 42) -> list[float]:
@@ -82,8 +168,8 @@ def _percentile(sorted_vals: list[float], p: float) -> float | None:
 
 def run_load(
     url: str,
-    image_path: Path,
-    out_stem: Path,
+    image_path: Path | None = None,
+    out_stem: Path = Path("results/loadgen"),
     workload: WorkloadType = "closed",
     concurrency: int = 16,
     requests: int = 300,
@@ -94,9 +180,34 @@ def run_load(
     seed: int = 42,
     slo_ms: float | None = None,
     timeout_sec: float = 30.0,
+    image_dir: Path | None = None,
+    manifest_path: Path | None = None,
+    max_images: int | None = None,
+    arrival_offsets: list[float] | None = None,
+    image_indices: list[int] | None = None,
+    late_threshold_ms: float = 5.0,
+    max_open_loop_workers: int = 256,
 ) -> dict[str, Any]:
-    """Execute closed-loop or open-loop HTTP workload using non-starving worker threads."""
-    data = image_path.read_bytes()
+    """Execute closed-loop or open-loop HTTP workload with decoupled single-thread pacing.
+
+    Open-loop workloads use a single dedicated pacing thread that waits until each scheduled
+    arrival timestamp and hands off execution immediately to a pre-warmed worker pool. Worker
+    threads never spin or sleep, preventing client-side CPU starvation of a co-located server.
+    """
+    if image_dir is not None:
+        pool = discover_images(
+            image_dir=image_dir,
+            manifest_path=manifest_path,
+            max_images=max_images,
+            seed=seed,
+        )
+        dataset_source = str(image_dir)
+    elif image_path is not None:
+        pool = [_load_image_payload(image_path)]
+        dataset_source = str(image_path)
+    else:
+        raise ValueError("Either image_path or image_dir must be provided.")
+
     out_stem.parent.mkdir(parents=True, exist_ok=True)
 
     with httpx.Client(timeout=timeout_sec, trust_env=False) as probe:
@@ -105,36 +216,106 @@ def run_load(
         model_name = str(health.get("model_name", "unknown"))
 
     tls = threading.local()
+    clients_lock = threading.Lock()
+    clients: list[httpx.Client] = []
+    # Avoid loading the Windows root CA store repeatedly for plaintext HTTP URLs;
+    # keep full TLS verification enabled for HTTPS targets.
+    verify_tls = not url.lower().startswith("http://")
 
     def get_client() -> httpx.Client:
         c: httpx.Client | None = getattr(tls, "client", None)
         if c is None:
-            c = httpx.Client(timeout=timeout_sec, trust_env=False)
+            c = httpx.Client(
+                timeout=timeout_sec,
+                trust_env=False,
+                verify=verify_tls,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            )
             tls.client = c
+            with clients_lock:
+                clients.append(c)
         return c
 
-    def send_one(req_id: int, scheduled_send_t: float | None = None) -> dict[str, Any]:
-        if scheduled_send_t is not None:
-            wait = scheduled_send_t - time.perf_counter()
-            if wait > 0:
-                time.sleep(wait)
+    def _init_worker() -> None:
+        get_client()
+
+    def _pace_until(target_t: float) -> None:
+        """Single-thread coarse sleep followed by short non-spinning spin for accurate pacing."""
+        remaining = target_t - time.perf_counter()
+        if remaining > 0.003:
+            time.sleep(remaining - 0.0015)
+        while time.perf_counter() < target_t:
+            pass
+
+    def _pick_image_indices(count: int, sample_seed: int) -> list[int]:
+        if image_indices is not None and len(image_indices) >= count:
+            return [int(i) % len(pool) for i in image_indices[:count]]
+        if len(pool) == 1:
+            return [0] * count
+        rng = np.random.default_rng(sample_seed)
+        return [int(i) for i in rng.integers(0, len(pool), size=count)]
+
+    t_window_end_ref: list[float] = [float("inf")]
+
+    def send_one(
+        req_id: int,
+        payload: ImagePayload,
+        scheduled_send_t: float | None = None,
+        dispatch_t: float | None = None,
+    ) -> dict[str, Any]:
         c = get_client()
         t_send = time.perf_counter()
+        pacing_lag_ms: float | str = (
+            round((dispatch_t - scheduled_send_t) * 1000.0, 3)
+            if (scheduled_send_t is not None and dispatch_t is not None)
+            else ""
+        )
+        arrival_lag_ms: float | str = (
+            round((t_send - scheduled_send_t) * 1000.0, 3) if scheduled_send_t is not None else ""
+        )
+        client_pool_wait_ms: float | str = (
+            round((t_send - dispatch_t) * 1000.0, 3) if dispatch_t is not None else ""
+        )
+        late_flag: int | str = (
+            int((t_send - scheduled_send_t) * 1000.0 > late_threshold_ms)
+            if scheduled_send_t is not None
+            else ""
+        )
+        t_sched_out: float | str = (
+            round(scheduled_send_t, 6) if scheduled_send_t is not None else ""
+        )
+        t_disp_out: float | str = round(dispatch_t, 6) if dispatch_t is not None else ""
         headers = {"X-Deadline-Ms": str(slo_ms)} if slo_ms is not None else None
         try:
             resp = c.post(
                 f"{url}/predict",
-                files={"file": ("image.jpg", data, "image/jpeg")},
+                files={"file": (payload.filename, payload.data, payload.mime_type)},
                 headers=headers,
             )
             t_recv = time.perf_counter()
             lat_ms = (t_recv - t_send) * 1000.0
+            in_win = 1 if t_recv <= t_window_end_ref[0] else 0
+            base = {
+                "id": req_id,
+                "t_scheduled": t_sched_out,
+                "t_dispatch": t_disp_out,
+                "t_send": round(t_send, 6),
+                "t_recv": round(t_recv, 6),
+                "pacing_lag_ms": pacing_lag_ms,
+                "client_pool_wait_ms": client_pool_wait_ms,
+                "arrival_lag_ms": arrival_lag_ms,
+                "late_arrival": late_flag,
+                "in_window": in_win,
+                "image": payload.rel_path,
+                "mime_type": payload.mime_type,
+                "image_width": payload.width if payload.width is not None else "",
+                "image_height": payload.height if payload.height is not None else "",
+                "file_size_bytes": payload.file_size_bytes,
+            }
             if resp.status_code == 200:
                 body = resp.json()
                 return {
-                    "id": req_id,
-                    "t_send": round(t_send, 6),
-                    "t_recv": round(t_recv, 6),
+                    **base,
                     "success": 1,
                     "status": 200,
                     "latency_ms": round(lat_ms, 3),
@@ -147,9 +328,7 @@ def run_load(
                     "server_total_ms": body.get("server_total_ms", 0.0),
                 }
             return {
-                "id": req_id,
-                "t_send": round(t_send, 6),
-                "t_recv": round(t_recv, 6),
+                **base,
                 "success": 0,
                 "status": resp.status_code,
                 "latency_ms": round(lat_ms, 3),
@@ -165,8 +344,20 @@ def run_load(
             t_recv = time.perf_counter()
             return {
                 "id": req_id,
+                "t_scheduled": t_sched_out,
+                "t_dispatch": t_disp_out,
                 "t_send": round(t_send, 6),
                 "t_recv": round(t_recv, 6),
+                "pacing_lag_ms": pacing_lag_ms,
+                "client_pool_wait_ms": client_pool_wait_ms,
+                "arrival_lag_ms": arrival_lag_ms,
+                "late_arrival": late_flag,
+                "in_window": 1 if t_recv <= t_window_end_ref[0] else 0,
+                "image": payload.rel_path,
+                "mime_type": payload.mime_type,
+                "image_width": payload.width if payload.width is not None else "",
+                "image_height": payload.height if payload.height is not None else "",
+                "file_size_bytes": payload.file_size_bytes,
                 "success": 0,
                 "status": type(exc).__name__,
                 "latency_ms": round((t_recv - t_send) * 1000.0, 3),
@@ -179,64 +370,209 @@ def run_load(
                 "server_total_ms": "",
             }
 
-    # Warm-up excluded from measurements
-    if warmup > 0:
-        with ThreadPoolExecutor(max_workers=min(8, max(1, concurrency))) as wx:
-            list(wx.map(lambda i: send_one(i, None), range(warmup)))
+    planned_count = 0
+    offered_window_sec = duration_sec
+    t_wall_start = 0.0
+    t_wall_end = 0.0
+    t_window_wall_end = 0.0
+    t_start = 0.0
+    try:
+        # Warm-up excluded from measurements
+        if warmup > 0:
+            warm_idx = _pick_image_indices(warmup, sample_seed=seed + 1000)
+            with ThreadPoolExecutor(max_workers=min(8, max(1, concurrency))) as wx:
+                list(wx.map(lambda i: send_one(i, pool[warm_idx[i]], None, None), range(warmup)))
 
-    if workload == "closed":
-        t_start = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=concurrency) as ex:
-            rows = list(ex.map(lambda i: send_one(i, None), range(requests)))
-        elapsed = time.perf_counter() - t_start
-    else:
-        if workload == "poisson":
-            offsets = generate_poisson_offsets(rate_rps, duration_sec, seed=seed)
+        if workload == "closed":
+            planned_count = requests
+            req_idx = _pick_image_indices(requests, sample_seed=seed)
+            t_wall_start = time.time()
+            t_start = time.perf_counter()
+            t_window_end_ref[0] = float("inf")
+            with ThreadPoolExecutor(max_workers=concurrency) as ex:
+                rows = list(
+                    ex.map(lambda i: send_one(i, pool[req_idx[i]], None, None), range(requests))
+                )
+            drain_elapsed = time.perf_counter() - t_start
+            t_wall_end = time.time()
+            t_window_wall_end = t_wall_end
+            offered_window_sec = drain_elapsed
         else:
-            offsets = generate_mmpp_offsets(
-                low_rate_rps=rate_rps,
-                high_rate_rps=high_rate_rps,
-                mean_low_sec=2.0,
-                mean_high_sec=1.0,
-                duration_sec=duration_sec,
-                seed=seed,
+            if arrival_offsets is not None:
+                offsets = sorted(float(o) for o in arrival_offsets)
+            elif workload == "poisson":
+                offsets = generate_poisson_offsets(rate_rps, duration_sec, seed=seed)
+            else:
+                offsets = generate_mmpp_offsets(
+                    low_rate_rps=rate_rps,
+                    high_rate_rps=high_rate_rps,
+                    mean_low_sec=2.0,
+                    mean_high_sec=1.0,
+                    duration_sec=duration_sec,
+                    seed=seed,
+                )
+            planned_count = len(offsets)
+            req_idx = _pick_image_indices(planned_count, sample_seed=seed)
+            peak_rate = max(rate_rps, high_rate_rps if workload == "mmpp" else rate_rps)
+            worker_count = min(
+                max_open_loop_workers,
+                max(concurrency, min(planned_count or 1, 64), int(peak_rate * 2.5)),
             )
-        worker_count = min(256, max(concurrency, 64, int(max(rate_rps, high_rate_rps) * 2)))
-        t_start = time.perf_counter()
-        with ThreadPoolExecutor(max_workers=worker_count) as ex:
-            futs = [ex.submit(send_one, i, t_start + off) for i, off in enumerate(offsets)]
-            rows = [f.result() for f in futs]
-        elapsed = time.perf_counter() - t_start
+            with ThreadPoolExecutor(max_workers=worker_count, initializer=_init_worker) as ex:
+                # Barrier forces every worker thread to be spawned & initialized before t_start.
+                ready = threading.Barrier(worker_count, timeout=30.0)
+
+                def _sync_worker(_: int) -> None:
+                    get_client()
+                    ready.wait()
+
+                list(ex.map(_sync_worker, range(worker_count)))
+
+                t_wall_start = time.time()
+                t_start = time.perf_counter()
+                t_window_end_ref[0] = t_start + duration_sec
+                futs = []
+                for i, off in enumerate(offsets):
+                    sched_t = t_start + off
+                    _pace_until(sched_t)
+                    disp_t = time.perf_counter()
+                    futs.append(ex.submit(send_one, i, pool[req_idx[i]], sched_t, disp_t))
+                t_window_wall_end = time.time()
+                rows = [f.result() for f in futs]
+            drain_elapsed = time.perf_counter() - t_start
+            t_wall_end = time.time()
+    finally:
+        for c in clients:
+            c.close()
 
     ok_rows = [r for r in rows if r["success"] == 1]
     lats = sorted(float(r["latency_ms"]) for r in ok_rows)
+    lags = sorted(float(r["arrival_lag_ms"]) for r in rows if r["arrival_lag_ms"] != "")
+    pacing_lags = sorted(float(r["pacing_lag_ms"]) for r in rows if r["pacing_lag_ms"] != "")
     shed_count = sum(1 for r in rows if r["status"] == 503)
-    goodput_rps = (
-        round(sum(1 for r in ok_rows if float(r["latency_ms"]) <= slo_ms) / elapsed, 3)
-        if (slo_ms is not None and elapsed > 0)
-        else round(len(ok_rows) / elapsed, 3)
-        if elapsed > 0
-        else 0.0
+    timeout_count = sum(1 for r in rows if r["status"] in (504, "ReadTimeout", "TimeoutException"))
+    other_fail_count = sum(
+        1
+        for r in rows
+        if r["success"] == 0 and r["status"] not in (503, 504, "ReadTimeout", "TimeoutException")
+    )
+    total_offered = len(rows)
+    unaccounted = planned_count - (len(ok_rows) + shed_count + timeout_count + other_fail_count)
+    late_count = sum(1 for r in rows if r["late_arrival"] == 1)
+    past_window_count = sum(1 for r in rows if r["in_window"] == 0)
+
+    t_sends = [float(r["t_send"]) for r in rows if r["t_send"] != ""]
+    arrival_window_sec = (
+        (max(t_sends) - min(t_sends))
+        if (workload != "closed" and len(t_sends) > 1)
+        else (offered_window_sec if offered_window_sec > 0 else drain_elapsed)
+    )
+
+    ok_within_slo = (
+        sum(1 for r in ok_rows if float(r["latency_ms"]) <= slo_ms)
+        if slo_ms is not None
+        else len(ok_rows)
+    )
+    ok_in_window = sum(1 for r in ok_rows if r["in_window"] == 1)
+    ok_in_window_slo = (
+        sum(
+            1
+            for r in ok_rows
+            if r["in_window"] == 1 and (slo_ms is None or float(r["latency_ms"]) <= slo_ms)
+        )
+        if ok_rows
+        else 0
+    )
+
+    gaps = sorted(
+        float(r["latency_ms"]) - float(r["server_total_ms"])
+        for r in ok_rows
+        if r["server_total_ms"] != ""
+    )
+
+    goodput_rps = round(ok_within_slo / drain_elapsed, 3) if drain_elapsed > 0 else 0.0
+    actual_arrival_rps = (
+        round(total_offered / arrival_window_sec, 3) if arrival_window_sec > 0 else 0.0
+    )
+    scheduled_arrival_rps = (
+        round(planned_count / offered_window_sec, 3) if offered_window_sec > 0 else 0.0
+    )
+    completion_rate_rps = round(total_offered / drain_elapsed, 3) if drain_elapsed > 0 else 0.0
+    in_window_tput_rps = (
+        round(ok_in_window / offered_window_sec, 3) if offered_window_sec > 0 else 0.0
+    )
+    in_window_goodput_rps = (
+        round(ok_in_window_slo / offered_window_sec, 3) if offered_window_sec > 0 else 0.0
+    )
+    deadline_compliance_all = (
+        round(ok_within_slo / total_offered, 4)
+        if (total_offered > 0 and slo_ms is not None)
+        else None
+    )
+    slo_attainment_ok_only = (
+        round(ok_within_slo / len(ok_rows), 4) if (ok_rows and slo_ms is not None) else None
     )
 
     summary: dict[str, Any] = {
         "mode": mode,
         "model_name": model_name,
         "workload": workload,
+        "dataset_source": dataset_source,
+        "dataset_pool_size": len(pool),
+        "seed": seed,
         "concurrency": concurrency if workload == "closed" else None,
         "offered_rate_rps": rate_rps if workload != "closed" else None,
-        "requests": len(rows),
+        "scheduled_arrival_rps": scheduled_arrival_rps if workload != "closed" else None,
+        "actual_arrival_rps": actual_arrival_rps if workload != "closed" else None,
+        "completion_rate_rps": completion_rate_rps,
+        "high_rate_rps": high_rate_rps if workload == "mmpp" else None,
+        "planned_requests": planned_count,
+        "requests": total_offered,
         "successes": len(ok_rows),
-        "failures": len(rows) - len(ok_rows),
+        "failures": total_offered - len(ok_rows),
         "shed_503": shed_count,
-        "duration_sec": round(elapsed, 3),
-        "throughput_success_rps": round(len(ok_rows) / elapsed, 3) if elapsed > 0 else 0.0,
+        "timeouts": timeout_count,
+        "other_failures": other_fail_count,
+        "unaccounted_requests": unaccounted,
+        "late_arrivals": late_count,
+        "late_arrival_rate": round(late_count / total_offered, 4) if total_offered > 0 else 0.0,
+        "late_threshold_ms": late_threshold_ms,
+        "past_window_requests": past_window_count,
+        "past_window_rate": (
+            round(past_window_count / total_offered, 4) if total_offered > 0 else 0.0
+        ),
+        "rejection_rate": round(shed_count / total_offered, 4) if total_offered > 0 else 0.0,
+        "timeout_rate": round(timeout_count / total_offered, 4) if total_offered > 0 else 0.0,
+        "offered_window_sec": round(offered_window_sec, 3),
+        "arrival_window_sec": round(arrival_window_sec, 3),
+        "duration_sec": round(drain_elapsed, 3),
+        "t_wall_start": round(t_wall_start, 3),
+        "t_window_wall_end": round(t_window_wall_end, 3),
+        "t_wall_end": round(t_wall_end, 3),
+        "throughput_success_rps": round(len(ok_rows) / drain_elapsed, 3)
+        if drain_elapsed > 0
+        else 0.0,
+        "in_window_throughput_rps": in_window_tput_rps,
         "goodput_rps": goodput_rps,
+        "in_window_goodput_rps": in_window_goodput_rps,
         "slo_ms": slo_ms,
+        "deadline_compliance_all": deadline_compliance_all,
+        "slo_attainment_ok_only": slo_attainment_ok_only,
         "mean_latency_ms": round(statistics.mean(lats), 3) if lats else None,
         "p50_latency_ms": _percentile(lats, 50),
         "p95_latency_ms": _percentile(lats, 95),
         "p99_latency_ms": _percentile(lats, 99),
+        "p50_pacing_lag_ms": _percentile(pacing_lags, 50),
+        "p95_pacing_lag_ms": _percentile(pacing_lags, 95),
+        "p99_pacing_lag_ms": _percentile(pacing_lags, 99),
+        "max_pacing_lag_ms": round(pacing_lags[-1], 3) if pacing_lags else None,
+        "p50_arrival_lag_ms": _percentile(lags, 50),
+        "p95_arrival_lag_ms": _percentile(lags, 95),
+        "p99_arrival_lag_ms": _percentile(lags, 99),
+        "max_arrival_lag_ms": round(lags[-1], 3) if lags else None,
+        "client_server_gap_mean_ms": round(statistics.mean(gaps), 3) if gaps else None,
+        "client_server_gap_p50_ms": _percentile(gaps, 50),
+        "client_server_gap_p95_ms": _percentile(gaps, 95),
         "mean_batch_size_observed": round(
             statistics.mean(float(r["batch_size"]) for r in ok_rows), 3
         )
@@ -252,8 +588,20 @@ def run_load(
 
     fieldnames = [
         "id",
+        "t_scheduled",
+        "t_dispatch",
         "t_send",
         "t_recv",
+        "pacing_lag_ms",
+        "client_pool_wait_ms",
+        "arrival_lag_ms",
+        "late_arrival",
+        "in_window",
+        "image",
+        "mime_type",
+        "image_width",
+        "image_height",
+        "file_size_bytes",
         "success",
         "status",
         "latency_ms",
@@ -265,12 +613,14 @@ def run_load(
         "postprocess_ms",
         "server_total_ms",
     ]
-    with out_stem.with_suffix(".csv").open("w", newline="", encoding="utf-8") as fp:
+    with out_stem.with_name(out_stem.name + ".csv").open("w", newline="", encoding="utf-8") as fp:
         w = csv.DictWriter(fp, fieldnames=fieldnames)
         w.writeheader()
         w.writerows(rows)
 
-    out_stem.with_suffix(".json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    out_stem.with_name(out_stem.name + ".json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
     return summary
 
 
@@ -278,6 +628,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Closed-loop & Open-loop Benchmark Load Generator")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--image", default="test_images/synthetic.jpg")
+    parser.add_argument(
+        "--image-dir",
+        default=None,
+        help="Optional directory of images for deterministic multi-image workloads",
+    )
+    parser.add_argument(
+        "--manifest",
+        default=None,
+        help="Optional JSON manifest listing images relative to --image-dir",
+    )
+    parser.add_argument(
+        "--max-images",
+        type=int,
+        default=None,
+        help="Optional cap on deterministically sampled images from --image-dir",
+    )
     parser.add_argument("--workload", choices=["closed", "poisson", "mmpp"], default="closed")
     parser.add_argument("--concurrency", type=int, default=16)
     parser.add_argument("--requests", type=int, default=300)
@@ -291,8 +657,18 @@ def main() -> None:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    img_path = Path(args.image) if Path(args.image).exists() else root / args.image
     out_stem = Path(args.out) if Path(args.out).is_absolute() else root / args.out
+
+    img_dir: Path | None = None
+    manifest: Path | None = None
+    img_path: Path | None = None
+    if args.image_dir:
+        img_dir = Path(args.image_dir) if Path(args.image_dir).exists() else root / args.image_dir
+        if args.manifest:
+            manifest = Path(args.manifest) if Path(args.manifest).exists() else root / args.manifest
+    else:
+        img_path = Path(args.image) if Path(args.image).exists() else root / args.image
+
     summary = run_load(
         url=args.url,
         image_path=img_path,
@@ -306,6 +682,9 @@ def main() -> None:
         warmup=args.warmup,
         seed=args.seed,
         slo_ms=args.slo_ms,
+        image_dir=img_dir,
+        manifest_path=manifest,
+        max_images=args.max_images,
     )
     print(json.dumps(summary, indent=2))
 

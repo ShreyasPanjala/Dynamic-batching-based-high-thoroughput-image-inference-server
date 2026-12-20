@@ -51,8 +51,12 @@ class StatsResponse(BaseModel):
     batch_histogram: dict[int, int]
     queued: int
     shed_total: int = 0
+    rejected_total: int = 0
     timeout_total: int = 0
     cancelled_total: int = 0
+    deadline_met_total: int = 0
+    deadline_missed_total: int = 0
+    inflight: int = 0
     ewma_arrival_rps: float = 0.0
     ewma_gpu_ms: float = 0.0
 

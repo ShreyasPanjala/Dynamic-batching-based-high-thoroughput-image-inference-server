@@ -2,22 +2,24 @@
   "title": "dbserve - Dynamic Batching GPU Inference Server",
   "uid": "dbserve-overview",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Throughput (req/s)",
+      "title": "Incoming Rate vs Successful Throughput vs Goodput (req/s)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "targets": [
-        { "expr": "sum(rate(dbserve_requests_total{status=\"200\"}[30s]))", "legendFormat": "200 OK RPS" }
+        { "expr": "sum(rate(dbserve_requests_total[30s]))", "legendFormat": "Incoming RPS" },
+        { "expr": "sum(rate(dbserve_requests_total{status=\"200\"}[30s]))", "legendFormat": "Successful RPS" },
+        { "expr": "rate(dbserve_deadline_met_total[30s])", "legendFormat": "Goodput (within SLO) RPS" }
       ]
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Latency Quantiles (p50 / p95 / p99 ms)",
+      "title": "Response Latency Quantiles (p50 / p95 / p99 ms)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "targets": [
         { "expr": "histogram_quantile(0.50, sum(rate(dbserve_request_latency_ms_bucket[30s])) by (le))", "legendFormat": "p50" },
@@ -28,29 +30,68 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Mean Observed Batch Size",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "title": "Deadline Compliance (Fraction of Offered Valid Requests)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 8 },
       "targets": [
-        { "expr": "rate(dbserve_batch_size_sum[30s]) / clamp_min(rate(dbserve_batch_size_count[30s]), 1)", "legendFormat": "Avg Batch Size" }
+        {
+          "expr": "rate(dbserve_deadline_met_total[30s]) / clamp_min(rate(dbserve_deadline_met_total[30s]) + rate(dbserve_deadline_missed_total[30s]), 0.0001)",
+          "legendFormat": "Deadline Compliance"
+        }
       ]
     },
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Queue Depth & Load Shedding",
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "title": "Rejections, Load Shedding & Timeouts (/s)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 8 },
       "targets": [
-        { "expr": "dbserve_queue_depth", "legendFormat": "Queue Depth" },
-        { "expr": "rate(dbserve_shed_total[30s])", "legendFormat": "Shed / sec" }
+        { "expr": "rate(dbserve_rejected_total[30s])", "legendFormat": "Rejected (admission/full)/s" },
+        { "expr": "rate(dbserve_shed_total[30s])", "legendFormat": "SLO Shed/s" },
+        { "expr": "rate(dbserve_timeout_total[30s])", "legendFormat": "Timeouts/s" }
       ]
     },
     {
       "id": 5,
       "type": "timeseries",
-      "title": "GPU Utilization (%)",
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "title": "Queue Utilization & Admission In-Flight",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 8 },
       "targets": [
-        { "expr": "dbserve_gpu_utilization_percent", "legendFormat": "GPU Util %" }
+        { "expr": "dbserve_queue_depth / clamp_min(dbserve_queue_capacity, 1)", "legendFormat": "Queue Utilization" },
+        { "expr": "dbserve_queue_depth", "legendFormat": "Queue Depth" },
+        { "expr": "dbserve_admission_inflight", "legendFormat": "Admission In-Flight" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Observed Batch Size (Mean) & Stage Breakdown (ms)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 15 },
+      "targets": [
+        { "expr": "rate(dbserve_batch_size_sum[30s]) / clamp_min(rate(dbserve_batch_size_count[30s]), 1)", "legendFormat": "Avg Batch Size" },
+        { "expr": "rate(dbserve_preprocess_ms_sum[30s]) / clamp_min(rate(dbserve_preprocess_ms_count[30s]), 1)", "legendFormat": "Mean Preprocess ms" },
+        { "expr": "rate(dbserve_queue_wait_ms_sum[30s]) / clamp_min(rate(dbserve_queue_wait_ms_count[30s]), 1)", "legendFormat": "Mean Queue Wait ms" },
+        { "expr": "rate(dbserve_gpu_batch_ms_sum[30s]) / clamp_min(rate(dbserve_gpu_batch_ms_count[30s]), 1)", "legendFormat": "Mean GPU Batch ms" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "GPU Utilization (%), Temperature (C) & Power (W)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 15 },
+      "targets": [
+        { "expr": "dbserve_gpu_utilization_percent", "legendFormat": "GPU Util (%)" },
+        { "expr": "dbserve_gpu_temperature_celsius", "legendFormat": "GPU Temp (C)" },
+        { "expr": "dbserve_gpu_power_watts", "legendFormat": "GPU Power (W)" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "GPU VRAM Usage (MiB)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 15 },
+      "targets": [
+        { "expr": "dbserve_gpu_memory_used_mb", "legendFormat": "VRAM Used (MiB)" },
+        { "expr": "dbserve_gpu_memory_total_mb", "legendFormat": "VRAM Total (MiB)" }
       ]
     }
   ]

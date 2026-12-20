@@ -24,6 +24,7 @@ class DispatchDecision:
     target_batch_size: int
     wait_timeout_ms: float = 0.0
     shed_indices: tuple[int, ...] = ()
+    selected_indices: tuple[int, ...] = ()
     reason: str = ""
 
 

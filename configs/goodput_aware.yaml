@@ -1,0 +1,32 @@
+server:
+  host: "127.0.0.1"
+  port: 8000
+  workers: 1
+
+batching:
+  mode: "goodput_aware"
+  fixed_batch_size: 8
+  max_batch_size: 32
+  max_wait_ms: 20.0
+  max_queue_size: 128
+  max_outstanding_requests: 160
+  max_preprocess_inflight: 32
+  slo_ms: 80.0
+  slo_safety_margin_ms: 2.0
+  response_overhead_ms: 2.0
+  request_timeout_ms: 5000.0
+  profile_path: "configs/profiles/resnet50.json"
+  enable_admission_control: true
+  goodput_use_e2e_estimate: true
+  goodput_use_adaptive_batch: true
+  goodput_use_online_correction: true
+
+model:
+  name: "resnet50"
+  device: "cuda:0"
+  precision: "fp16"
+  channels_last: true
+  pinned_memory: true
+  top_k: 3
+  max_content_length_mb: 10
+  preprocess_workers: 4

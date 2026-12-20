@@ -1,0 +1,195 @@
+{
+  "dataset": "custom-robustness-corpus",
+  "seed": 2026,
+  "root": "C:/Users/shrey/Downloads/adaptive_batching_study_complete/adaptive_batching_study/data/robustness",
+  "partitions": {
+    "valid": 10,
+    "corrupted": 4,
+    "rejected": 1
+  },
+  "num_images": 15,
+  "items": [
+    {
+      "path": "valid/grayscale.jpg",
+      "partition": "valid",
+      "transform": "grayscale_L",
+      "params": {
+        "size": [
+          256,
+          256
+        ]
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 55523,
+      "sha256": "771a14c3f8ac81e4b57479392cdf757997c0615751fef01ea507671f757214e6"
+    },
+    {
+      "path": "valid/transparent_rgba.png",
+      "partition": "valid",
+      "transform": "transparent_RGBA",
+      "params": {
+        "size": [
+          256,
+          256
+        ],
+        "alpha": 128
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 224462,
+      "sha256": "e8ce56b8225636f7d55cb074a77dd9f10cca93062bd5cb31c3b31c087a17254d"
+    },
+    {
+      "path": "valid/wide_aspect.jpg",
+      "partition": "valid",
+      "transform": "aspect_ratio_wide",
+      "params": {
+        "size": [
+          640,
+          128
+        ]
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 74109,
+      "sha256": "73fe6459e9f99d0d58d33feb0216cf450423228b6ea3e515656451b600a21c9c"
+    },
+    {
+      "path": "valid/tall_aspect.jpg",
+      "partition": "valid",
+      "transform": "aspect_ratio_tall",
+      "params": {
+        "size": [
+          128,
+          640
+        ]
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 73956,
+      "sha256": "ef660841aa0967af83f193687808c5feda668a48dca5e28d45ccb8a36b736fa3"
+    },
+    {
+      "path": "valid/small_16x16.png",
+      "partition": "valid",
+      "transform": "small_image",
+      "params": {
+        "size": [
+          16,
+          16
+        ]
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 852,
+      "sha256": "9d7b9cbe27461bbc56fcd46fcc00b4267395fbf1e86901c879de0469ad163d25"
+    },
+    {
+      "path": "valid/highres_2048x1536.jpg",
+      "partition": "valid",
+      "transform": "high_resolution",
+      "params": {
+        "size": [
+          2048,
+          1536
+        ]
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 2377339,
+      "sha256": "dc86bfa47348677995dfaac3cc20a13b215b90c734f69576e332aaf4beda8c46"
+    },
+    {
+      "path": "valid/blur_r3.jpg",
+      "partition": "valid",
+      "transform": "gaussian_blur",
+      "params": {
+        "radius": 3.0
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 12945,
+      "sha256": "6209277b61a95bcac33999311d89c3df1766266a7bc7b6685a19d36909f12d02"
+    },
+    {
+      "path": "valid/gaussian_noise_s25.jpg",
+      "partition": "valid",
+      "transform": "gaussian_noise",
+      "params": {
+        "sigma": 25.0
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 93358,
+      "sha256": "1d1f0cdee7d2fcc76636aad1b477a9fcce4ced1a7e18e6400485c435feb2ec29"
+    },
+    {
+      "path": "valid/brightness_dark.jpg",
+      "partition": "valid",
+      "transform": "brightness",
+      "params": {
+        "factor": 0.4
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 62649,
+      "sha256": "0dbfbad9b11a0645b313f743d149571e8445d668bbc8ccfdf08ab006eaf32bde"
+    },
+    {
+      "path": "valid/brightness_bright.jpg",
+      "partition": "valid",
+      "transform": "brightness",
+      "params": {
+        "factor": 1.8
+      },
+      "expected_outcome": "accept",
+      "file_size_bytes": 97254,
+      "sha256": "c7d8ad1c8cd241a40373d61f1175ea6283b9650be95891743a2cb9bfe1b8cdb4"
+    },
+    {
+      "path": "corrupted/truncated.jpg",
+      "partition": "corrupted",
+      "transform": "truncated_jpeg",
+      "params": {
+        "keep_fraction": 0.25
+      },
+      "expected_outcome": "reject_400",
+      "file_size_bytes": 23100,
+      "sha256": "c2bf5c2ce445cdc1ff822fc3893bacdd47e16b9c2bafce9763b0eeab14bac1a4"
+    },
+    {
+      "path": "corrupted/random_bytes.jpg",
+      "partition": "corrupted",
+      "transform": "random_bytes",
+      "params": {
+        "bytes": 512
+      },
+      "expected_outcome": "reject_400",
+      "file_size_bytes": 512,
+      "sha256": "39f1bd798f0315c438f06430be42a1101f8e690df7793f23c42154cf8a9cf0cb"
+    },
+    {
+      "path": "corrupted/empty.jpg",
+      "partition": "corrupted",
+      "transform": "empty_file",
+      "params": {
+        "bytes": 0
+      },
+      "expected_outcome": "reject_400",
+      "file_size_bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "corrupted/bad_header.png",
+      "partition": "corrupted",
+      "transform": "malformed_png_header",
+      "params": {},
+      "expected_outcome": "reject_400",
+      "file_size_bytes": 15,
+      "sha256": "a1785d7ed9b5d96313498bc8fe4b4ff441d26148790b54508f673b803d90514e"
+    },
+    {
+      "path": "rejected/oversized_payload.jpg",
+      "partition": "rejected",
+      "transform": "oversized_payload_bytes",
+      "params": {
+        "bytes": 10486787
+      },
+      "expected_outcome": "reject_413",
+      "file_size_bytes": 10486787,
+      "sha256": "0e69be6f5e8631a053e158c534524e4d5493842f4bf23cabfebf69d4092b936c"
+    }
+  ]
+}

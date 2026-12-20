@@ -1,0 +1,19 @@
+# Final Quality & Integrity Audit (`docs/FINAL_AUDIT.md`)
+
+> Updated **2026-12-20** after the independent senior ML research audit and Priority 1–7 remediation. Prior optimistic PASS claims invalidated by the independent audit have been corrected below. See [POST_AUDIT_REMEDIATION.md](POST_AUDIT_REMEDIATION.md) for the full finding-by-finding trace.
+
+| Audit Criterion | Status | Evidence / Notes |
+| :--- | :--- | :--- |
+| Meaningful automated tests pass | **PASS** | `pytest`: `75/75` passed (includes 15 new post-audit regression tests covering lockout recovery, EDF, invalid deadlines, `/predict/batch` admission, `loadgen` drain separation, `analyze.py` regressions, strict profiles). |
+| Ruff lint & formatting | **PASS** | `ruff check` and `ruff format --check` clean on `src`, `tests`, `benchmarks`. |
+| Strict mypy type checking | **PASS (local)** / **BLOCKED (remote CI)** | Local `mypy --strict src/dbserve`: `0` issues across `20` source files. Remote CI run `48019486836` (`main`, `4d4e521`) failed `mypy` and skipped `pytest`; requires push approval & GitHub auth. |
+| Critical & high correctness defects resolved | **PASS** | Fixed `loadgen` multi-thread busy-spin, `actual_arrival_rps` drain dilution, `GoodputAwarePolicy` lockout risk, `X-Deadline-Ms` `NaN` poisoning, `/predict/batch` admission bypass, `analyze.py` regressions, stale profile silent fallback, and `monitor_gpu.py` transient NVML crash. |
+| Dataset integrity verified | **PASS** | `imagenetv2.json` (`10,000/10,000`, `0` missing, `0` dir mismatches), `coco_val2017.json` (`5,000/5,000`), `robustness.json` (`15/15`, `0` SHA mismatches). Preprocessing `max_abs_diff = 0.000000` vs `torchvision` transforms. |
+| Model accuracy evaluation verified | **PASS (partial)** | ImageNet-V2 `resnet18` (`cuda:0`, `n=500`): Top-1 `0.5900`, Top-5 `0.8220`, FP32/FP16 agree `1.0000`, seq/batch agree `1.0000`. Full `n=10,000` + `resnet50`/`vit_b_16` + logit deltas pending approval. |
+| Load-generator pacing calibration | **PASS (with 2 threshold misses noted)** | `p50` (`0.16–0.28 ms`), `p95` (`1.68–3.50 ms`), and `unaccounted=0` PASS at all rates. `p99` missed at `r=10` (`22.36 ms` single outlier) and system-wide CPU read `31.7–33.8%` vs `<=25%` pre-registered threshold. |
+| Active-window GPU telemetry & pilot | **PASS** | `results/exp_pilot_remediated` (`15` runs, `n=1` pilot) sliced strictly to `[t_wall_start, t_wall_end]`, `unaccounted=0`, `p95` lag `0.32–3.58 ms` on 14/15 runs (`none r=60` hit `2400 ms` from 150-worker pool saturation). Laptop dynamic clocks (`240–1020 MHz`) disclosed truthfully. |
+| Matched ORT GPU parity | **PASS** | `results/runtime_parity_resnet50_fp32.{json,csv}` compares matched FP32 NCHW PyTorch vs ORT `CUDAExecutionProvider` on both compute-only & full-batch boundaries (`top1_agreement=1.0`, `max_logit_diff=0.003372`). |
+| NVIDIA Triton baseline | **BLOCKED** | `docker` CLI not installed on host. Zero Triton numbers fabricated. |
+| MLflow & raw artifact provenance | **PASS (pending clean commit)** | `dbserve-pilot` (`15` runs) & `dbserve-smoke-v2` (`10` runs) log full config (`preprocess_workers`, `profile_sha16`, `response_overhead_ms`, `strict_profile`, `goodput_use_edf`, unique `experiment_run_id`). Prior invalid `dbserve-smoke` (`16` runs) preserved. All runs still `git_dirty=True` until commit approval. |
+| Credentials & datasets excluded from Git | **PASS** | `.gitignore` excludes `data/{raw,imagenetv2,coco,robustness}/`, `*.pt`, `*.pth`, `*.onnx`, `.env*`, `mlruns/`, `mlflow.db`, `results/exp_*/`. |
+| Full 75-run matrix & ablation | **BLOCKED (awaiting approval)** | Not executed per instruction. Pilot findings revealed `goodput_aware` over-sheds (`47%` at `60 rps`) due to low-clock `bs=2` profile vs `fixed`/`adaptive` (`87.5%` compliance). |

@@ -75,23 +75,29 @@ def main() -> None:
         )
         try:
             while True:
-                if nvml_handle is not None:
-                    metrics = _query_pynvml(nvml_handle)
-                else:
-                    result = subprocess.run(
-                        [
-                            "nvidia-smi",
-                            "--query-gpu=" + ",".join(fields[1:]),
-                            "--format=csv,noheader,nounits",
-                        ],
-                        capture_output=True,
-                        text=True,
-                    )
-                    if result.returncode != 0:
-                        raise RuntimeError(f"nvidia-smi failed: {result.stderr.strip()}")
-                    metrics = [x.strip() for x in result.stdout.strip().splitlines()[0].split(",")]
-                writer.writerow([round(time.time(), 3), *metrics])
-                f.flush()
+                try:
+                    if nvml_handle is not None:
+                        metrics = _query_pynvml(nvml_handle)
+                    else:
+                        result = subprocess.run(
+                            [
+                                "nvidia-smi",
+                                "--query-gpu=" + ",".join(fields[1:]),
+                                "--format=csv,noheader,nounits",
+                            ],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if result.returncode != 0:
+                            raise RuntimeError(f"nvidia-smi failed: {result.stderr.strip()}")
+                        metrics = [
+                            x.strip() for x in result.stdout.strip().splitlines()[0].split(",")
+                        ]
+                    writer.writerow([round(time.time(), 3), *metrics])
+                    f.flush()
+                except Exception:
+                    # Tolerate transient NVML driver errors instead of dropping the whole log.
+                    pass
                 time.sleep(args.interval)
         except KeyboardInterrupt:
             print("\nStopped GPU monitoring.")

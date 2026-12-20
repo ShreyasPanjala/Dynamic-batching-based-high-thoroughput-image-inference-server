@@ -30,10 +30,19 @@ def _flatten_yaml_config(raw: dict[str, Any]) -> dict[str, Any]:
         "max_batch_size",
         "max_wait_ms",
         "max_queue_size",
+        "max_outstanding_requests",
+        "max_preprocess_inflight",
+        "enable_admission_control",
         "slo_ms",
         "slo_safety_margin_ms",
+        "response_overhead_ms",
         "request_timeout_ms",
         "profile_path",
+        "strict_profile",
+        "goodput_use_e2e_estimate",
+        "goodput_use_adaptive_batch",
+        "goodput_use_online_correction",
+        "goodput_use_edf",
         "model_name",
         "device",
         "precision",
@@ -98,10 +107,19 @@ class LegacyEnvSettingsSource(PydanticBaseSettingsSource):
         "MAX_BATCH_SIZE": "max_batch_size",
         "MAX_WAIT_MS": "max_wait_ms",
         "MAX_QUEUE_SIZE": "max_queue_size",
+        "MAX_OUTSTANDING_REQUESTS": "max_outstanding_requests",
+        "MAX_PREPROCESS_INFLIGHT": "max_preprocess_inflight",
+        "ENABLE_ADMISSION_CONTROL": "enable_admission_control",
         "SLO_MS": "slo_ms",
         "SLO_SAFETY_MARGIN_MS": "slo_safety_margin_ms",
+        "RESPONSE_OVERHEAD_MS": "response_overhead_ms",
         "REQUEST_TIMEOUT_MS": "request_timeout_ms",
         "PROFILE_PATH": "profile_path",
+        "STRICT_PROFILE": "strict_profile",
+        "GOODPUT_USE_E2E_ESTIMATE": "goodput_use_e2e_estimate",
+        "GOODPUT_USE_ADAPTIVE_BATCH": "goodput_use_adaptive_batch",
+        "GOODPUT_USE_ONLINE_CORRECTION": "goodput_use_online_correction",
+        "GOODPUT_USE_EDF": "goodput_use_edf",
         "MODEL_NAME": "model_name",
         "DEVICE": "device",
         "PRECISION": "precision",
@@ -152,15 +170,24 @@ class Settings(BaseSettings):
     workers: int = Field(default=1, ge=1, le=16)
 
     # Batching & Scheduling
-    mode: Literal["none", "fixed", "adaptive", "slo_aware"] = Field(default="none")
+    mode: Literal["none", "fixed", "adaptive", "slo_aware", "goodput_aware"] = Field(default="none")
     fixed_batch_size: int = Field(default=8, ge=1, le=256)
     max_batch_size: int = Field(default=16, ge=1, le=256)
     max_wait_ms: float = Field(default=20.0, ge=0.0, le=60000.0)
     max_queue_size: int = Field(default=512, ge=1, le=100000)
+    max_outstanding_requests: int = Field(default=0, ge=0, le=200000)
+    max_preprocess_inflight: int = Field(default=0, ge=0, le=4096)
+    enable_admission_control: bool = Field(default=True)
     slo_ms: float = Field(default=50.0, gt=0.0, le=60000.0)
     slo_safety_margin_ms: float = Field(default=2.0, ge=0.0, le=1000.0)
+    response_overhead_ms: float = Field(default=2.0, ge=0.0, le=1000.0)
     request_timeout_ms: float = Field(default=5000.0, gt=0.0, le=300000.0)
     profile_path: str | None = Field(default=None)
+    strict_profile: bool = Field(default=False)
+    goodput_use_e2e_estimate: bool = Field(default=True)
+    goodput_use_adaptive_batch: bool = Field(default=True)
+    goodput_use_online_correction: bool = Field(default=True)
+    goodput_use_edf: bool = Field(default=True)
 
     # Model & Execution
     model_name: Literal["resnet18", "resnet50", "vit_b_16"] = Field(default="resnet18")

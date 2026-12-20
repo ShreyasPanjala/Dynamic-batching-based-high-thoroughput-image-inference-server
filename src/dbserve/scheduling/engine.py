@@ -12,6 +12,8 @@ from typing import Any, Protocol
 
 from dbserve.metrics import (
     BATCH_SIZE_HIST,
+    DEADLINE_MET_TOTAL,
+    DEADLINE_MISSED_TOTAL,
     GPU_BATCH_MS,
     QUEUE_WAIT_MS,
     SHED_TOTAL,
@@ -20,6 +22,7 @@ from dbserve.metrics import (
 from dbserve.scheduling.adaptive import AdaptivePolicy
 from dbserve.scheduling.base import BatchPolicy, QueueState
 from dbserve.scheduling.fixed import FixedPolicy
+from dbserve.scheduling.goodput_aware import GoodputAwarePolicy
 from dbserve.scheduling.none import NonePolicy
 from dbserve.scheduling.slo_aware import SLOAwarePolicy
 
@@ -39,6 +42,7 @@ class Request:
     tensor: Any
     future: asyncio.Future[dict[str, Any]]
     enqueued: float
+    arrival_ts: float = 0.0
     preprocess_ms: float = 0.0
     request_id: str | None = None
     deadline_ms: float | None = None
@@ -53,7 +57,18 @@ def build_policy(
     max_wait_ms: float = 20.0,
     slo_ms: float = 50.0,
     slo_safety_margin_ms: float = 2.0,
+    response_overhead_ms: float = 2.0,
     profile_path: str | None = None,
+    expected_model: str | None = None,
+    expected_precision: str | None = None,
+    expected_device: str | None = None,
+    expected_driver: str | None = None,
+    expected_torch: str | None = None,
+    strict_profile: bool = False,
+    goodput_use_e2e_estimate: bool = True,
+    goodput_use_adaptive_batch: bool = True,
+    goodput_use_online_correction: bool = True,
+    goodput_use_edf: bool = True,
 ) -> BatchPolicy:
     """Instantiate a BatchPolicy from configuration parameters."""
     if mode == "none":
@@ -69,7 +84,28 @@ def build_policy(
             safety_margin_ms=slo_safety_margin_ms,
             profile_path=profile_path,
         )
-    raise ValueError("mode must be one of: 'none', 'fixed', 'adaptive', 'slo_aware'")
+    if mode == "goodput_aware":
+        return GoodputAwarePolicy(
+            max_batch=max_batch,
+            max_wait_ms=max_wait_ms,
+            slo_ms=slo_ms,
+            safety_margin_ms=slo_safety_margin_ms,
+            response_overhead_ms=response_overhead_ms,
+            profile_path=profile_path,
+            expected_model=expected_model,
+            expected_precision=expected_precision,
+            expected_device=expected_device,
+            expected_driver=expected_driver,
+            expected_torch=expected_torch,
+            strict_profile=strict_profile,
+            use_e2e_estimate=goodput_use_e2e_estimate,
+            use_adaptive_batch=goodput_use_adaptive_batch,
+            use_online_correction=goodput_use_online_correction,
+            use_edf=goodput_use_edf,
+        )
+    raise ValueError(
+        "mode must be one of: 'none', 'fixed', 'adaptive', 'slo_aware', 'goodput_aware'"
+    )
 
 
 class Scheduler:
@@ -85,12 +121,20 @@ class Scheduler:
         max_queue: int = 512,
         slo_ms: float = 50.0,
         slo_safety_margin_ms: float = 2.0,
+        response_overhead_ms: float = 2.0,
         profile_path: str | None = None,
         policy: BatchPolicy | None = None,
         clock: Callable[[], float] | None = None,
+        strict_profile: bool = False,
+        expected_driver: str | None = None,
+        expected_torch: str | None = None,
+        goodput_use_e2e_estimate: bool = True,
+        goodput_use_adaptive_batch: bool = True,
+        goodput_use_online_correction: bool = True,
+        goodput_use_edf: bool = True,
     ) -> None:
         resolved_profile = profile_path
-        if resolved_profile is None and mode == "slo_aware":
+        if resolved_profile is None and mode in ("slo_aware", "goodput_aware"):
             model_name = getattr(model, "model_name", None)
             if model_name:
                 candidate = Path("configs") / "profiles" / f"{model_name}.json"
@@ -104,16 +148,29 @@ class Scheduler:
             max_wait_ms=max_wait_ms,
             slo_ms=slo_ms,
             slo_safety_margin_ms=slo_safety_margin_ms,
+            response_overhead_ms=response_overhead_ms,
             profile_path=resolved_profile,
+            expected_model=getattr(model, "model_name", None),
+            expected_precision=getattr(model, "precision", None),
+            expected_device=str(getattr(model, "device", "")) or None,
+            expected_driver=expected_driver,
+            expected_torch=expected_torch,
+            strict_profile=strict_profile,
+            goodput_use_e2e_estimate=goodput_use_e2e_estimate,
+            goodput_use_adaptive_batch=goodput_use_adaptive_batch,
+            goodput_use_online_correction=goodput_use_online_correction,
+            goodput_use_edf=goodput_use_edf,
         )
         self.model = model
         self.mode = mode
         self.fixed_size = fixed_size
         self.max_batch = max(1, max_batch)
+        self.max_queue = max(1, max_queue)
         self.wait = max_wait_ms / 1000.0
         self.slo_ms = slo_ms
+        self.response_overhead_ms = response_overhead_ms
         self._clock: Callable[[], float] = clock or time.perf_counter
-        self.queue: asyncio.Queue[Request] = asyncio.Queue(maxsize=max_queue)
+        self.queue: asyncio.Queue[Request] = asyncio.Queue(maxsize=self.max_queue)
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.task: asyncio.Task[None] | None = None
         self.total = 0
@@ -122,7 +179,10 @@ class Scheduler:
         self.shed_total = 0
         self.timeout_total = 0
         self.cancelled_total = 0
+        self.deadline_met_total = 0
+        self.deadline_missed_total = 0
         self.closed = False
+        self._pending: deque[Request] = deque()
         self._in_flight: asyncio.Future[Any] | None = None
         self._last_arrival: float | None = None
         self.ewma_arrival_rps: float = 0.0
@@ -143,6 +203,11 @@ class Scheduler:
             self.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.task
+
+        while self._pending:
+            item = self._pending.popleft()
+            if not item.future.done():
+                item.future.set_exception(RuntimeError("Server shutting down"))
 
         while not self.queue.empty():
             item = self.queue.get_nowait()
@@ -167,12 +232,14 @@ class Scheduler:
         request_id: str | None = None,
         timeout_ms: float | None = None,
         deadline_ms: float | None = None,
+        arrival_ts: float | None = None,
     ) -> dict[str, Any]:
         """Submit a preprocessed tensor to the inference queue with optional timeout/deadline."""
         if self.closed:
             raise RuntimeError("Server is shutting down")
         loop = asyncio.get_running_loop()
         now = self._clock()
+        eff_arrival = arrival_ts if arrival_ts is not None else now
 
         if self._last_arrival is not None:
             dt = max(now - self._last_arrival, 1e-4)
@@ -188,6 +255,7 @@ class Scheduler:
             tensor=tensor,
             future=fut,
             enqueued=now,
+            arrival_ts=eff_arrival,
             preprocess_ms=preprocess_ms,
             request_id=request_id,
             deadline_ms=deadline_ms,
@@ -301,14 +369,41 @@ class Scheduler:
                 if self.ewma_gpu_ms == 0.0
                 else (0.2 * gpu_time_ms + 0.8 * self.ewma_gpu_ms)
             )
-            e2e_ms = [(end - r.enqueued) * 1000.0 for r in active_batch]
-            self.policy.observe(len(active_batch), gpu_time_ms, e2e_ms)
+            e2e_ms = [(end - r.arrival_ts) * 1000.0 for r in active_batch]
+            if isinstance(self.policy, GoodputAwarePolicy):
+                self.policy.observe_stages(
+                    len(active_batch),
+                    h2d_ms=h2d_ms,
+                    gpu_ms=gpu_time_ms,
+                    postprocess_ms=post_ms,
+                    server_batch_ms=server_batch_ms,
+                    e2e_ms=e2e_ms,
+                    now=end,
+                )
+            elif hasattr(self.policy, "observe_stages"):
+                self.policy.observe_stages(
+                    len(active_batch),
+                    h2d_ms=h2d_ms,
+                    gpu_ms=gpu_time_ms,
+                    postprocess_ms=post_ms,
+                    server_batch_ms=server_batch_ms,
+                    e2e_ms=e2e_ms,
+                )
+            else:
+                self.policy.observe(len(active_batch), gpu_time_ms, e2e_ms)
 
             for r, pred in zip(active_batch, results, strict=True):
                 if not r.future.done() and not r.cancelled:
                     queue_ms = round((start - r.enqueued) * 1000.0, 3)
                     QUEUE_WAIT_MS.observe(queue_ms)
                     server_total_ms = round(r.preprocess_ms + queue_ms + server_batch_ms, 3)
+                    eff_dl = r.deadline_ms if r.deadline_ms is not None else self.slo_ms
+                    if server_total_ms <= eff_dl:
+                        self.deadline_met_total += 1
+                        DEADLINE_MET_TOTAL.inc()
+                    else:
+                        self.deadline_missed_total += 1
+                        DEADLINE_MISSED_TOTAL.inc()
                     r.future.set_result(
                         {
                             **pred,
@@ -331,7 +426,7 @@ class Scheduler:
 
     async def _worker(self) -> None:
         """Core policy-driven batch aggregation and dispatch loop."""
-        pending: deque[Request] = deque()
+        pending = self._pending
         while not self.closed:
             if not pending:
                 first = await self._next_active()
@@ -344,14 +439,23 @@ class Scheduler:
                 pending.append(nxt)
 
             # Drop any items cancelled while waiting
-            pending = deque(r for r in pending if not r.cancelled and not r.future.done())
+            kept_active = deque(r for r in pending if not r.cancelled and not r.future.done())
+            pending.clear()
+            pending.extend(kept_active)
             if not pending:
                 continue
 
             now = self._clock()
-            ages_ms = tuple(max(0.0, (now - r.enqueued) * 1000.0) for r in pending)
+            if isinstance(self.policy, GoodputAwarePolicy) or self.mode == "goodput_aware":
+                ages_ms = tuple(
+                    max(0.0, (now - (r.arrival_ts or r.enqueued)) * 1000.0) for r in pending
+                )
+            else:
+                ages_ms = tuple(max(0.0, (now - r.enqueued) * 1000.0) for r in pending)
             deadlines_ms = tuple(r.deadline_ms for r in pending)
-            earliest_dl = min((dl if dl is not None else self.slo_ms) for dl in deadlines_ms)
+            earliest_dl = min(
+                (dl if (dl is not None and dl > 0.0) else self.slo_ms) for dl in deadlines_ms
+            )
             state = QueueState(
                 queue_len=len(pending),
                 oldest_age_ms=ages_ms[0],
@@ -363,20 +467,41 @@ class Scheduler:
 
             decision = self.policy.should_dispatch(state, now)
 
-            if decision.shed_indices:
-                shed_set = set(decision.shed_indices)
-                kept: deque[Request] = deque()
-                for idx, req in enumerate(pending):
-                    if idx in shed_set:
-                        self.shed_total += 1
-                        SHED_TOTAL.inc()
-                        if not req.future.done():
-                            req.future.set_exception(
-                                LoadShedError("Request shed: SLO deadline cannot be met")
-                            )
-                    else:
-                        kept.append(req)
-                pending = kept
+            pending_list = list(pending)
+            shed_set = set(decision.shed_indices)
+            selected_batch: list[Request] = []
+            selected_set: set[int] = set()
+
+            if decision.dispatch_now and decision.selected_indices:
+                cap = max(1, min(decision.target_batch_size, self.max_batch))
+                for orig_idx in decision.selected_indices[:cap]:
+                    if (
+                        0 <= orig_idx < len(pending_list)
+                        and orig_idx not in shed_set
+                        and orig_idx not in selected_set
+                    ):
+                        selected_batch.append(pending_list[orig_idx])
+                        selected_set.add(orig_idx)
+
+            kept: deque[Request] = deque()
+            for idx, req in enumerate(pending_list):
+                if idx in shed_set and idx not in selected_set:
+                    self.shed_total += 1
+                    self.deadline_missed_total += 1
+                    SHED_TOTAL.inc()
+                    DEADLINE_MISSED_TOTAL.inc()
+                    if not req.future.done():
+                        req.future.set_exception(
+                            LoadShedError("Request shed: SLO deadline cannot be met")
+                        )
+                elif idx not in selected_set:
+                    kept.append(req)
+            pending.clear()
+            pending.extend(kept)
+
+            if selected_batch:
+                await self._execute_batch(selected_batch)
+                continue
 
             if not pending:
                 continue

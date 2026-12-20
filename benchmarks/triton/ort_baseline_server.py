@@ -10,9 +10,10 @@ from typing import Any
 import numpy as np
 import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from PIL import Image
 
 from dbserve.models.registry import MODEL_SPECS, load_imagenet_classes
-from dbserve.preprocess import Preprocessor
+from dbserve.preprocess import ImageTooLargeError, Preprocessor
 from dbserve.scheduling.engine import Scheduler
 
 
@@ -124,9 +125,14 @@ def create_ort_app() -> FastAPI:
 
     @app.post("/predict")
     async def predict(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008
-        content = await file.read()
+        max_bytes = int(os.getenv("MAX_CONTENT_LENGTH_MB", "10")) * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise HTTPException(status_code=413, detail="Image too large")
         try:
             tensor = await app.state.prep.preprocess(content)
+        except (ImageTooLargeError, Image.DecompressionBombError) as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Invalid image") from exc
         return await app.state.sched.submit(tensor)

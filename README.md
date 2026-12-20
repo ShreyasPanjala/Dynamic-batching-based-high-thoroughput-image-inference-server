@@ -9,9 +9,9 @@
 
 An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**) built with **FastAPI**, **PyTorch**, and **CUDA**, designed to investigate and mitigate throughput–latency trade-offs under concurrent load through pluggable dynamic batching policies.
 
-`dbserve` pairs off-event-loop `uint8` preprocessing, pinned host-to-device staging, on-GPU normalization, and `torch.cuda.Event` kernel instrumentation with four batching policies (`none`, `fixed`, `adaptive`, and latency-model-driven `slo_aware`), Prometheus/Grafana observability, and an open-loop Poisson/MMPP benchmark harness evaluated against an **ONNX Runtime GPU (`CUDAExecutionProvider`)** baseline.
+`dbserve` pairs off-event-loop `uint8` preprocessing, pinned host-to-device staging, on-GPU normalization, bounded admission control, and `torch.cuda.Event` kernel instrumentation with five batching policies (`none`, `fixed`, `adaptive`, `slo_aware`, and `goodput_aware`), Prometheus/Grafana observability, MLflow provenance tracking, and a decoupled open-loop Poisson/MMPP benchmark harness alongside a matched **ONNX Runtime GPU (`CUDAExecutionProvider`)** parity script.
 
-> **Scope & Reproducibility Note:** Realized throughput and latency depend heavily on GPU hardware, power/thermal limits (laptop TGP and clock boost state), CUDA/PyTorch versions, model architecture, and arrival process. All empirical numbers reported below were measured directly on an NVIDIA GeForce RTX 4060 Laptop GPU; container-based NVIDIA Triton runs require Linux/WSL2 with Docker and the NVIDIA Container Toolkit.
+> **Status & Scientific Integrity Note (2026-12-20):** After an independent senior ML research audit flagged clock/CPU/pacing flaws in early smoke runs, the benchmark harness, `GoodputAwarePolicy`, admission control, active-window GPU telemetry, `analyze.py`, and matched ORT parity script were remediated and validated on a **5-policy sustained pilot (`n=1`, `15 s`/run)** — see [docs/POST_AUDIT_REMEDIATION.md](docs/POST_AUDIT_REMEDIATION.md) and [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md). The full multi-repeat 75-run benchmark matrix is **awaiting user approval**. Earlier Dec 3 / smoke results below are preserved for provenance only.
 
 ---
 
@@ -279,9 +279,11 @@ Example `/predict` JSON response (`schemas.PredictResponse`):
 
 ---
 
-## Empirical Results
+## Empirical Results (Legacy Dec 3 Snapshot — Superseded)
 
-All measurements below were collected on **Windows 11**, **Python 3.11.9**, **PyTorch 2.11.0+cu128**, **NVIDIA Driver 621.24**, and an **NVIDIA GeForce RTX 4060 Laptop GPU (8,188 MiB VRAM)**.
+> **Audit Warning (2026-12-20):** The legacy tables below were single-trial (`n=1`, `ci95=0.0`) runs collected on driver `621.24` without `system_info.json` and compared FP32 ORT (`max_batch=16`) against FP16 PyTorch. For the **remediated, verified pilot (`n=1`, `15 s`, driver `621.40`, active-window GPU telemetry)** and the **strictly matched FP32 PyTorch vs ORT CUDA parity results**, see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) and [docs/POST_AUDIT_REMEDIATION.md](docs/POST_AUDIT_REMEDIATION.md).
+
+All legacy measurements below were collected on **Windows 11**, **Python 3.11.9**, **PyTorch 2.11.0+cu128**, **NVIDIA Driver 621.24**, and an **NVIDIA GeForce RTX 4060 Laptop GPU (8,188 MiB VRAM)**.
 
 ### 1. Isolated GPU Kernel Profiles (`benchmarks/profile_model.py`)
 
