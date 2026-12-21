@@ -18,6 +18,7 @@ from dbserve.metrics import (
     QUEUE_WAIT_MS,
     SHED_TOTAL,
     TIMEOUT_TOTAL,
+    read_sm_clock_mhz,
 )
 from dbserve.scheduling.adaptive import AdaptivePolicy
 from dbserve.scheduling.base import BatchPolicy, QueueState
@@ -69,6 +70,10 @@ def build_policy(
     goodput_use_adaptive_batch: bool = True,
     goodput_use_online_correction: bool = True,
     goodput_use_edf: bool = True,
+    goodput_use_online_curve: bool = False,
+    goodput_use_clock_regime: bool = False,
+    goodput_use_exploration: bool = False,
+    goodput_uncertainty_z: float = 0.0,
 ) -> BatchPolicy:
     """Instantiate a BatchPolicy from configuration parameters."""
     if mode == "none":
@@ -102,6 +107,11 @@ def build_policy(
             use_adaptive_batch=goodput_use_adaptive_batch,
             use_online_correction=goodput_use_online_correction,
             use_edf=goodput_use_edf,
+            use_online_curve=goodput_use_online_curve,
+            use_clock_regime=goodput_use_clock_regime,
+            use_exploration=goodput_use_exploration,
+            uncertainty_z=goodput_uncertainty_z,
+            clock_mhz_fn=read_sm_clock_mhz if goodput_use_clock_regime else None,
         )
     raise ValueError(
         "mode must be one of: 'none', 'fixed', 'adaptive', 'slo_aware', 'goodput_aware'"
@@ -132,6 +142,10 @@ class Scheduler:
         goodput_use_adaptive_batch: bool = True,
         goodput_use_online_correction: bool = True,
         goodput_use_edf: bool = True,
+        goodput_use_online_curve: bool = False,
+        goodput_use_clock_regime: bool = False,
+        goodput_use_exploration: bool = False,
+        goodput_uncertainty_z: float = 0.0,
     ) -> None:
         resolved_profile = profile_path
         if resolved_profile is None and mode in ("slo_aware", "goodput_aware"):
@@ -160,6 +174,10 @@ class Scheduler:
             goodput_use_adaptive_batch=goodput_use_adaptive_batch,
             goodput_use_online_correction=goodput_use_online_correction,
             goodput_use_edf=goodput_use_edf,
+            goodput_use_online_curve=goodput_use_online_curve,
+            goodput_use_clock_regime=goodput_use_clock_regime,
+            goodput_use_exploration=goodput_use_exploration,
+            goodput_uncertainty_z=goodput_uncertainty_z,
         )
         self.model = model
         self.mode = mode

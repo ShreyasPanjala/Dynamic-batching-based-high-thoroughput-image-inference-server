@@ -384,3 +384,157 @@ def test_analyze_fixes_dots_ablation_invalid_and_gpu_window(tmp_path: Path) -> N
     assert r_full["pooled_p50_ms"] == 20.0
     assert r_noadm["pooled_p50_ms"] == 120.0
     assert r_full["gpu_util_mean"] == 85.0
+
+
+def test_goodput_v2_escapes_stale_low_clock_bs2_trap(tmp_path: Path) -> None:
+    """Task 2 regression: v2 learns true bs=2 latency via bounded probe instead of pinning bs=1."""
+    pf = tmp_path / "noisy_resnet50.json"
+    pf.write_text(
+        json.dumps(
+            {
+                "model_name": "resnet50",
+                "precision": "fp16",
+                "device": "cuda:0",
+                "measurements": [
+                    {"batch_size": 1, "mean_gpu_ms": 24.0, "mean_server_batch_ms": 26.0},
+                    {"batch_size": 2, "mean_gpu_ms": 28.0, "mean_server_batch_ms": 57.4},
+                    {"batch_size": 4, "mean_gpu_ms": 24.0, "mean_server_batch_ms": 49.5},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # v1 baseline stays pinned at bs=1 because bs=2 profile is 57.4ms (+ 8.7 = 66.1ms > slack 60ms)
+    v1 = GoodputAwarePolicy(
+        max_batch=8,
+        slo_ms=80.0,
+        response_overhead_ms=6.7,
+        safety_margin_ms=2.0,
+        profile_path=str(pf),
+    )
+    st = QueueState(
+        queue_len=2,
+        oldest_age_ms=20.0,
+        earliest_deadline_ms=80.0,
+        ewma_arrival_rps=60.0,
+        request_ages_ms=(20.0, 18.0),
+        request_deadlines_ms=(80.0, 80.0),
+    )
+    d1 = v1.should_dispatch(st, now=10.0)
+    assert d1.target_batch_size == 1
+    assert d1.reason == "goodput_deadline_shrink"
+
+    # v2 probes bs=2 when slack safely exceeds bs=1 + headroom, then learns true 24.0ms cost!
+    clock_val = [720.0]
+    v2 = GoodputAwarePolicy(
+        max_batch=8,
+        slo_ms=80.0,
+        response_overhead_ms=6.7,
+        safety_margin_ms=2.0,
+        profile_path=str(pf),
+        use_online_curve=True,
+        use_clock_regime=True,
+        use_exploration=True,
+        uncertainty_z=0.5,
+        explore_min_samples=3,
+        explore_interval_ms=50.0,
+        explore_headroom_ms=6.0,
+        clock_mhz_fn=lambda: clock_val[0],
+    )
+    d_exp = v2.should_dispatch(st, now=10.0)
+    assert d_exp.reason == "goodput_explore_batch"
+    assert d_exp.target_batch_size == 2
+    assert v2.explore_total == 1
+
+    # Feed 3 real completed bs=2 batches at 24.0ms in 'low' clock regime
+    for k in range(3):
+        v2.observe_stages(
+            2,
+            h2d_ms=1.0,
+            gpu_ms=22.0,
+            postprocess_ms=1.0,
+            server_batch_ms=24.0,
+            e2e_ms=[32.0],
+            now=10.05 + k * 0.05,
+        )
+    # Now v2 naturally accepts both items (selected_indices=(0, 1)) and waits safely for bs=3!
+    d_learned = v2.should_dispatch(st, now=10.3)
+    assert d_learned.selected_indices == (0, 1)
+    assert d_learned.target_batch_size >= 2
+    assert d_learned.reason != "goodput_explore_batch"
+    assert v2.predict_batch_ms(2, regime="low") < 30.0
+    # Boost regime with zero samples falls back gracefully to global learned bs=2 (~24ms)
+    assert v2.predict_batch_ms(2, regime="boost") < 30.0
+
+
+def test_goodput_v2_config_loads() -> None:
+    cfg = load_settings(config_path="configs/goodput_aware_v2.yaml")
+    assert cfg.mode == "goodput_aware"
+    assert cfg.response_overhead_ms == pytest.approx(6.7)
+    assert cfg.goodput_use_online_curve is True
+    assert cfg.goodput_use_clock_regime is True
+    assert cfg.goodput_use_exploration is True
+    assert cfg.strict_profile is True
+
+
+def test_goodput_v2_recovers_from_cold_bs1_lockout() -> None:
+    """Regression for bug caught in exp_compare_v2_heldout (v2 bs=1 75ms cold spike lockout)."""
+    v2 = GoodputAwarePolicy(
+        max_batch=8,
+        slo_ms=80.0,
+        intercept_ms=22.0,
+        slope_ms=0.5,
+        stage_overhead_ms=2.0,
+        response_overhead_ms=6.7,
+        safety_margin_ms=2.0,
+        use_online_curve=True,
+        use_clock_regime=True,
+        use_exploration=True,
+        uncertainty_z=0.5,
+        probe_interval_ms=300.0,
+        residual_decay_half_life_ms=1000.0,
+        clock_mhz_fn=lambda: 210.0,
+    )
+    # Single cold 210MHz warmup batch takes 75ms -> pushes predict_finish_ms(1) > 80ms!
+    v2.observe_stages(
+        1,
+        h2d_ms=3.0,
+        gpu_ms=70.0,
+        postprocess_ms=2.0,
+        server_batch_ms=75.0,
+        e2e_ms=[85.0],
+        now=10.0,
+    )
+    assert v2.predict_finish_ms(1, regime="low") > 80.0
+
+    st = QueueState(
+        queue_len=1,
+        oldest_age_ms=10.0,
+        earliest_deadline_ms=80.0,
+        ewma_arrival_rps=60.0,
+        request_ages_ms=(10.0,),
+        request_deadlines_ms=(80.0,),
+    )
+    d_shed = v2.should_dispatch(st, now=10.05)
+    assert d_shed.reason == "goodput_shed_all"
+
+    # Must emit a controlled recovery probe after probe_interval_ms even though residual_ewma_ms==0
+    d_probe = v2.should_dispatch(st, now=10.35)
+    assert d_probe.reason == "goodput_recovery_probe"
+    assert d_probe.target_batch_size == 1
+    assert v2.probe_total == 1
+
+    # Once real batches return to healthy 24ms, v2 exits lockout completely.
+    for k in range(8):
+        v2.observe_stages(
+            1,
+            h2d_ms=1.0,
+            gpu_ms=22.0,
+            postprocess_ms=1.0,
+            server_batch_ms=24.0,
+            e2e_ms=[32.0],
+            now=10.4 + k * 0.05,
+        )
+    d_ok = v2.should_dispatch(st, now=10.85)
+    assert d_ok.reason != "goodput_shed_all"
+    assert not d_ok.shed_indices

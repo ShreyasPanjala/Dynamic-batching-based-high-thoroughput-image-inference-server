@@ -124,6 +124,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             goodput_use_adaptive_batch=cfg.goodput_use_adaptive_batch,
             goodput_use_online_correction=cfg.goodput_use_online_correction,
             goodput_use_edf=cfg.goodput_use_edf,
+            goodput_use_online_curve=cfg.goodput_use_online_curve,
+            goodput_use_clock_regime=cfg.goodput_use_clock_regime,
+            goodput_use_exploration=cfg.goodput_use_exploration,
+            goodput_uncertainty_z=cfg.goodput_uncertainty_z,
         )
         max_outstanding = (
             cfg.max_outstanding_requests

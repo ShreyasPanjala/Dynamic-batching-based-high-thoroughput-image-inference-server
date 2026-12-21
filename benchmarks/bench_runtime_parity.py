@@ -167,12 +167,18 @@ def run_parity_benchmark(
         gpu_tensor = torch.from_numpy(cpu_arr).to("cuda:0")
 
         # --- Backend 1: PyTorch FP32 (NCHW, matched weights) ---
+        # Interleave compute-only and full-batch measurements within the same loop so both
+        # share identical GPU thermal/clock state (fixes independent-window bs=1 inversion).
         with torch.inference_mode():
             for _ in range(warmup):
                 pt_model.model(gpu_tensor)
             torch.cuda.synchronize()
+        for _ in range(max(3, warmup // 2)):
+            pt_model.infer_timed(cpu_tensors)
 
-            pt_compute_ms: list[float] = []
+        pt_compute_ms: list[float] = []
+        pt_full_ms: list[float] = []
+        with torch.inference_mode():
             for _ in range(repeats):
                 ev_s = torch.cuda.Event(enable_timing=True)
                 ev_e = torch.cuda.Event(enable_timing=True)
@@ -182,14 +188,9 @@ def run_parity_benchmark(
                 torch.cuda.synchronize()
                 pt_compute_ms.append(float(ev_s.elapsed_time(ev_e)))
 
-        # Full batch path (CPU normalized float32 -> H2D -> compute -> D2H -> topk)
-        for _ in range(max(3, warmup // 2)):
-            pt_model.infer_timed(cpu_tensors)
-        pt_full_ms: list[float] = []
-        for _ in range(repeats):
-            ts = time.perf_counter()
-            pt_model.infer_timed(cpu_tensors)
-            pt_full_ms.append((time.perf_counter() - ts) * 1000.0)
+                ts = time.perf_counter()
+                pt_model.infer_timed(cpu_tensors)
+                pt_full_ms.append((time.perf_counter() - ts) * 1000.0)
         telem_pt = _gpu_snapshot()
 
         pt_c_mean = statistics.mean(pt_compute_ms)
@@ -200,22 +201,25 @@ def run_parity_benchmark(
                 "precision": "fp32",
                 "batch_size": b,
                 "mean_compute_ms": round(pt_c_mean, 3),
+                "median_compute_ms": round(statistics.median(pt_compute_ms), 3),
                 "std_compute_ms": round(statistics.stdev(pt_compute_ms), 3)
                 if len(pt_compute_ms) > 1
                 else 0.0,
                 "compute_throughput_sps": round(b / (pt_c_mean / 1000.0), 1),
                 "mean_full_batch_ms": round(pt_f_mean, 3),
+                "median_full_batch_ms": round(statistics.median(pt_full_ms), 3),
                 "std_full_batch_ms": round(statistics.stdev(pt_full_ms), 3)
                 if len(pt_full_ms) > 1
                 else 0.0,
                 "full_batch_throughput_sps": round(b / (pt_f_mean / 1000.0), 1),
+                "paired_full_minus_compute_ms": round(pt_f_mean - pt_c_mean, 3),
                 "sm_clock_mhz": telem_pt.get("sm_clock_mhz"),
                 "temperature_c": telem_pt.get("temperature_c"),
                 "power_draw_w": telem_pt.get("power_draw_w"),
             }
         )
 
-        # --- Backend 2: ONNX Runtime CUDAExecutionProvider FP32 ---
+        # --- Backend 2: ONNX Runtime CUDAExecutionProvider FP32 (interleaved paired window) ---
         io_binding = sess.io_binding()
         ort_out = torch.empty((b, 1000), dtype=torch.float32, device="cuda:0")
         io_binding.bind_input(
@@ -238,24 +242,22 @@ def run_parity_benchmark(
         for _ in range(warmup):
             sess.run_with_iobinding(io_binding)
         torch.cuda.synchronize()
+        for _ in range(max(3, warmup // 2)):
+            _ = np.argmax(sess.run(None, {input_name: cpu_arr})[0], axis=1)
 
         ort_compute_ms: list[float] = []
+        ort_full_ms: list[float] = []
         for _ in range(repeats):
             ts = time.perf_counter()
             sess.run_with_iobinding(io_binding)
             torch.cuda.synchronize()
             ort_compute_ms.append((time.perf_counter() - ts) * 1000.0)
 
-        # Full batch path (CPU normalized float32 -> H2D -> compute -> D2H -> argmax)
-        for _ in range(max(3, warmup // 2)):
-            _ = np.argmax(sess.run(None, {input_name: cpu_arr})[0], axis=1)
-        ort_full_ms: list[float] = []
-        for _ in range(repeats):
-            ts = time.perf_counter()
+            ts_f = time.perf_counter()
             stacked = np.stack([t.numpy() for t in cpu_tensors], axis=0)
             logits = sess.run(None, {input_name: stacked})[0]
             _ = np.argmax(logits, axis=1).tolist()
-            ort_full_ms.append((time.perf_counter() - ts) * 1000.0)
+            ort_full_ms.append((time.perf_counter() - ts_f) * 1000.0)
         telem_ort = _gpu_snapshot()
 
         ort_c_mean = statistics.mean(ort_compute_ms)
@@ -266,15 +268,18 @@ def run_parity_benchmark(
                 "precision": "fp32",
                 "batch_size": b,
                 "mean_compute_ms": round(ort_c_mean, 3),
+                "median_compute_ms": round(statistics.median(ort_compute_ms), 3),
                 "std_compute_ms": round(statistics.stdev(ort_compute_ms), 3)
                 if len(ort_compute_ms) > 1
                 else 0.0,
                 "compute_throughput_sps": round(b / (ort_c_mean / 1000.0), 1),
                 "mean_full_batch_ms": round(ort_f_mean, 3),
+                "median_full_batch_ms": round(statistics.median(ort_full_ms), 3),
                 "std_full_batch_ms": round(statistics.stdev(ort_full_ms), 3)
                 if len(ort_full_ms) > 1
                 else 0.0,
                 "full_batch_throughput_sps": round(b / (ort_f_mean / 1000.0), 1),
+                "paired_full_minus_compute_ms": round(ort_f_mean - ort_c_mean, 3),
                 "sm_clock_mhz": telem_ort.get("sm_clock_mhz"),
                 "temperature_c": telem_ort.get("temperature_c"),
                 "power_draw_w": telem_ort.get("power_draw_w"),

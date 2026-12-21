@@ -128,6 +128,18 @@ def _ensure_nvml() -> tuple[Any, Any] | None:
         return None
 
 
+def read_sm_clock_mhz() -> float | None:
+    """Read current GPU SM clock (MHz) via the lazily initialized NVML handle (None on CPU)."""
+    nv = _ensure_nvml()
+    if nv is None:
+        return None
+    pynvml, handle = nv
+    try:
+        return float(pynvml.nvmlDeviceGetClockInfo(handle, pynvml.NVML_CLOCK_SM))
+    except Exception:
+        return None
+
+
 def sample_gpu_metrics() -> None:
     """Poll pynvml if available and update GPU gauges (no-op on CPU-only hosts)."""
     nv = _ensure_nvml()

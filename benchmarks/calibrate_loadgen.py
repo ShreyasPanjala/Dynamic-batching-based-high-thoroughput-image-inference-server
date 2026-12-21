@@ -20,6 +20,8 @@ from benchmarks.loadgen import run_load  # noqa: E402
 
 
 class _NoOpHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 

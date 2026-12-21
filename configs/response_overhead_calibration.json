@@ -1,0 +1,24 @@
+{
+  "calibration_source": "results/exp_pilot_remediated (15 runs, resnet50 fp16, COCO val2017, localhost loopback)",
+  "calibration_seed_base": 100,
+  "sample_count": 6545,
+  "methodology": "gap_ms = client_latency_ms - server_total_ms across all HTTP 200 responses. Note: server_total_ms = preprocess_ms + queue_ms + server_batch_ms (excludes JSON serialization, ASGI response write, TCP loopback transfer, and client httpx response parse).",
+  "pooled_percentiles_ms": {
+    "p50": 6.68,
+    "p75": 9.10,
+    "p90": 13.65,
+    "p95": 21.59,
+    "p99": 32.21
+  },
+  "by_rate_p50_p95_ms": {
+    "10_rps": {"p50_range": [5.68, 5.80], "p95_range": [23.94, 27.75]},
+    "30_rps": {"p50_range": [5.40, 6.50], "p95_range": [11.44, 22.60]},
+    "60_rps": {"p50_range": [6.12, 9.91], "p95_range": [14.73, 25.53]}
+  },
+  "correlations": {
+    "file_size_bytes": 0.028,
+    "batch_size": 0.349
+  },
+  "selected_response_overhead_ms": 6.7,
+  "selection_rationale": "Uses empirical pooled median (6.68 ms -> 6.7 ms) as expected completion overhead rather than the hardcoded 2.0 ms (which underestimated median by 3.3x), paired with explicit uncertainty_z * std_ms and safety_margin_ms=2.0 ms. Upper-tail p95 (15-28 ms) is NOT baked into response_overhead_ms to avoid forcing batch_size=1 under typical conditions; tail compliance is explicitly tracked on held-out independent-seed evaluation."
+}

@@ -43,6 +43,10 @@ def _flatten_yaml_config(raw: dict[str, Any]) -> dict[str, Any]:
         "goodput_use_adaptive_batch",
         "goodput_use_online_correction",
         "goodput_use_edf",
+        "goodput_use_online_curve",
+        "goodput_use_clock_regime",
+        "goodput_use_exploration",
+        "goodput_uncertainty_z",
         "model_name",
         "device",
         "precision",
@@ -120,6 +124,10 @@ class LegacyEnvSettingsSource(PydanticBaseSettingsSource):
         "GOODPUT_USE_ADAPTIVE_BATCH": "goodput_use_adaptive_batch",
         "GOODPUT_USE_ONLINE_CORRECTION": "goodput_use_online_correction",
         "GOODPUT_USE_EDF": "goodput_use_edf",
+        "GOODPUT_USE_ONLINE_CURVE": "goodput_use_online_curve",
+        "GOODPUT_USE_CLOCK_REGIME": "goodput_use_clock_regime",
+        "GOODPUT_USE_EXPLORATION": "goodput_use_exploration",
+        "GOODPUT_UNCERTAINTY_Z": "goodput_uncertainty_z",
         "MODEL_NAME": "model_name",
         "DEVICE": "device",
         "PRECISION": "precision",
@@ -188,6 +196,10 @@ class Settings(BaseSettings):
     goodput_use_adaptive_batch: bool = Field(default=True)
     goodput_use_online_correction: bool = Field(default=True)
     goodput_use_edf: bool = Field(default=True)
+    goodput_use_online_curve: bool = Field(default=False)
+    goodput_use_clock_regime: bool = Field(default=False)
+    goodput_use_exploration: bool = Field(default=False)
+    goodput_uncertainty_z: float = Field(default=0.0, ge=0.0, le=5.0)
 
     # Model & Execution
     model_name: Literal["resnet18", "resnet50", "vit_b_16"] = Field(default="resnet18")

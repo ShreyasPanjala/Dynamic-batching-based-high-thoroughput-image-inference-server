@@ -97,6 +97,10 @@ def _start_dbserve(
     use_adaptive: bool,
     use_online_corr: bool,
     use_edf: bool,
+    use_online_curve: bool,
+    use_clock_regime: bool,
+    use_exploration: bool,
+    uncertainty_z: float,
     strict_profile: bool,
 ) -> subprocess.Popen[bytes]:
     env = os.environ.copy()
@@ -115,6 +119,10 @@ def _start_dbserve(
     env["DBSERVE_GOODPUT_USE_ADAPTIVE_BATCH"] = "true" if use_adaptive else "false"
     env["DBSERVE_GOODPUT_USE_ONLINE_CORRECTION"] = "true" if use_online_corr else "false"
     env["DBSERVE_GOODPUT_USE_EDF"] = "true" if use_edf else "false"
+    env["DBSERVE_GOODPUT_USE_ONLINE_CURVE"] = "true" if use_online_curve else "false"
+    env["DBSERVE_GOODPUT_USE_CLOCK_REGIME"] = "true" if use_clock_regime else "false"
+    env["DBSERVE_GOODPUT_USE_EXPLORATION"] = "true" if use_exploration else "false"
+    env["DBSERVE_GOODPUT_UNCERTAINTY_Z"] = str(uncertainty_z)
     env["DBSERVE_STRICT_PROFILE"] = "true" if strict_profile else "false"
     env["DBSERVE_LOG_LEVEL"] = "WARNING"
     env["DBSERVE_JSON_LOGS"] = "false"
@@ -247,6 +255,9 @@ def run_matrix(
     strict_profile: bool = True,
     cooldown_sec: float = 2.0,
     gpu_interval_sec: float = 0.25,
+    balance_order: bool = False,
+    resume: bool = False,
+    frozen_manifest_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     run_dir.mkdir(parents=True, exist_ok=True)
     mlflow.set_tracking_uri(f"sqlite:///{(_ROOT / 'mlflow.db').as_posix()}")
@@ -259,6 +270,11 @@ def run_matrix(
     )
     prof_path = _ROOT / "configs" / "profiles" / f"{model_name}.json"
     prof_sha = _file_sha256_short(prof_path) if prof_path.exists() else "none"
+    frozen_sha = (
+        _file_sha256_short(frozen_manifest_path)
+        if frozen_manifest_path and frozen_manifest_path.exists()
+        else "none"
+    )
     weights_name = _weights_name(model_name)
 
     # Record system snapshot alongside this experiment directory.
@@ -305,40 +321,90 @@ def run_matrix(
 
     exp_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     all_summaries: list[dict[str, Any]] = []
-    for pspec in policies:
-        label = str(pspec["label"])
-        mode = str(pspec["mode"])
-        enable_adm = bool(pspec.get("enable_admission_control", True))
-        use_e2e = bool(pspec.get("goodput_use_e2e_estimate", True))
-        use_adp = bool(pspec.get("goodput_use_adaptive_batch", True))
-        use_corr = bool(pspec.get("goodput_use_online_correction", True))
-        use_edf = bool(pspec.get("goodput_use_edf", True))
 
-        # Only enforce strict profile check for policies that load latency curves.
-        eff_strict = strict_profile and mode in ("slo_aware", "goodput_aware")
-        print(f"\n=== Policy={label} (mode={mode}) model={model_name} ({precision}) ===")
-        srv = _start_dbserve(
-            mode=mode,
-            model_name=model_name,
-            precision=precision,
-            port=port,
-            max_batch=max_batch,
-            max_wait_ms=max_wait_ms,
-            max_queue=max_queue,
-            slo_ms=slo_ms,
-            response_overhead_ms=response_overhead_ms,
-            preprocess_workers=preprocess_workers,
-            enable_admission=enable_adm,
-            use_e2e=use_e2e,
-            use_adaptive=use_adp,
-            use_online_corr=use_corr,
-            use_edf=use_edf,
-            strict_profile=eff_strict,
-        )
-        url = f"http://127.0.0.1:{port}"
-        try:
+    if balance_order:
+        blocks: list[tuple[int, list[dict[str, Any]]]] = [
+            (
+                rep,
+                policies[(rep - 1) % len(policies) :] + policies[: (rep - 1) % len(policies)],
+            )
+            for rep in range(1, repeats + 1)
+        ]
+    else:
+        blocks = [(0, policies)]
+
+    for block_rep, block_policies in blocks:
+        rep_iter = [block_rep] if block_rep > 0 else list(range(1, repeats + 1))
+        for p_ord_idx, pspec in enumerate(block_policies):
+            label = str(pspec["label"])
+            mode = str(pspec["mode"])
+            enable_adm = bool(pspec.get("enable_admission_control", True))
+            use_e2e = bool(pspec.get("goodput_use_e2e_estimate", True))
+            use_adp = bool(pspec.get("goodput_use_adaptive_batch", True))
+            use_corr = bool(pspec.get("goodput_use_online_correction", True))
+            use_edf = bool(pspec.get("goodput_use_edf", True))
+            use_curve = bool(pspec.get("goodput_use_online_curve", False))
+            use_regime = bool(pspec.get("goodput_use_clock_regime", False))
+            use_explore = bool(pspec.get("goodput_use_exploration", False))
+            unc_z = float(pspec.get("goodput_uncertainty_z", 0.0))
+            pol_resp_oh = float(pspec.get("response_overhead_ms", response_overhead_ms))
+
+            pending_pairs: list[tuple[float, int]] = []
             for rate in rates:
-                for rep in range(1, repeats + 1):
+                for rep in rep_iter:
+                    stem = (
+                        run_dir / f"{system_tag}_{model_name}_{label}_{workload}_{int(rate)}_r{rep}"
+                    )
+                    jp = stem.with_name(stem.name + ".json")
+                    if resume and jp.exists():
+                        existing = json.loads(jp.read_text(encoding="utf-8"))
+                        if existing.get("unaccounted_requests", -1) == 0 and not existing.get(
+                            "invalid_for_comparison"
+                        ):
+                            all_summaries.append(existing)
+                            print(
+                                f"  [RESUME SKIP] {label} rate={rate:5.1f} r={rep}",
+                                flush=True,
+                            )
+                            continue
+                    pending_pairs.append((rate, rep))
+
+            if not pending_pairs:
+                continue
+
+            # Only enforce strict profile check for policies that load latency curves.
+            eff_strict = strict_profile and mode in ("slo_aware", "goodput_aware")
+            block_tag = f"rep={block_rep} " if block_rep > 0 else ""
+            print(
+                f"\n=== {block_tag}Policy={label} (mode={mode}, order={p_ord_idx}) "
+                f"model={model_name} ({precision}) ===",
+                flush=True,
+            )
+            srv = _start_dbserve(
+                mode=mode,
+                model_name=model_name,
+                precision=precision,
+                port=port,
+                max_batch=max_batch,
+                max_wait_ms=max_wait_ms,
+                max_queue=max_queue,
+                slo_ms=slo_ms,
+                response_overhead_ms=pol_resp_oh,
+                preprocess_workers=preprocess_workers,
+                enable_admission=enable_adm,
+                use_e2e=use_e2e,
+                use_adaptive=use_adp,
+                use_online_corr=use_corr,
+                use_edf=use_edf,
+                use_online_curve=use_curve,
+                use_clock_regime=use_regime,
+                use_exploration=use_explore,
+                uncertainty_z=unc_z,
+                strict_profile=eff_strict,
+            )
+            url = f"http://127.0.0.1:{port}"
+            try:
+                for rate, rep in pending_pairs:
                     offs, idxs = schedules[(rate, rep)]
                     sched_seed = seed_base + int(rate) * 100 + rep
                     run_uid = f"{system_tag}_{model_name}_{label}_{workload}_{int(rate)}_r{rep}_{exp_stamp}"
@@ -417,6 +483,9 @@ def run_matrix(
                         "experiment_run_id": run_uid,
                         "invalid_for_comparison": False,
                         "policy_label": label,
+                        "policy_order_index": p_ord_idx,
+                        "balanced_order": balance_order,
+                        "frozen_manifest_sha16": frozen_sha,
                         "system": system_tag,
                         "git_sha": git_sha,
                         "git_dirty": git_dirty,
@@ -427,7 +496,7 @@ def run_matrix(
                         "profile_path": str(prof_path) if prof_path.exists() else "none",
                         "profile_sha16": prof_sha,
                         "strict_profile": eff_strict,
-                        "response_overhead_ms": response_overhead_ms,
+                        "response_overhead_ms": pol_resp_oh,
                         "max_batch_size": max_batch,
                         "max_wait_ms": max_wait_ms,
                         "max_queue_size": max_queue,
@@ -437,6 +506,10 @@ def run_matrix(
                         "goodput_use_adaptive_batch": use_adp,
                         "goodput_use_online_correction": use_corr,
                         "goodput_use_edf": use_edf,
+                        "goodput_use_online_curve": use_curve,
+                        "goodput_use_clock_regime": use_regime,
+                        "goodput_use_exploration": use_explore,
+                        "goodput_uncertainty_z": unc_z,
                         "mean_preprocess_ms": prep_mean,
                         "cpu_util_mean_pct": cpu_mean,
                         "repeat": rep,
@@ -451,6 +524,9 @@ def run_matrix(
                                 "system_tag": system_tag,
                                 "git_sha": git_sha,
                                 "git_dirty": git_dirty,
+                                "frozen_manifest_sha16": frozen_sha,
+                                "balanced_order": balance_order,
+                                "policy_order_index": p_ord_idx,
                                 "os": platform.platform(),
                                 "python": platform.python_version(),
                                 "torch": torch.__version__,
@@ -464,7 +540,7 @@ def run_matrix(
                                 "profile_path": str(prof_path) if prof_path.exists() else "none",
                                 "profile_sha16": prof_sha,
                                 "strict_profile": eff_strict,
-                                "response_overhead_ms": response_overhead_ms,
+                                "response_overhead_ms": pol_resp_oh,
                                 "preprocess_workers": preprocess_workers,
                                 "policy_label": label,
                                 "mode": mode,
@@ -483,6 +559,10 @@ def run_matrix(
                                 "goodput_use_adaptive_batch": use_adp,
                                 "goodput_use_online_correction": use_corr,
                                 "goodput_use_edf": use_edf,
+                                "goodput_use_online_curve": use_curve,
+                                "goodput_use_clock_regime": use_regime,
+                                "goodput_use_exploration": use_explore,
+                                "goodput_uncertainty_z": unc_z,
                                 "invalid_for_comparison": False,
                             }
                         )
@@ -492,12 +572,15 @@ def run_matrix(
                             "completion_rate_rps",
                             "planned_requests",
                             "requests",
+                            "unsent_requests",
                             "successes",
                             "failures",
                             "shed_503",
                             "timeouts",
                             "other_failures",
                             "unaccounted_requests",
+                            "max_client_inflight",
+                            "client_saturated_count",
                             "late_arrivals",
                             "late_arrival_rate",
                             "past_window_requests",
@@ -520,6 +603,9 @@ def run_matrix(
                             "p95_pacing_lag_ms",
                             "p99_pacing_lag_ms",
                             "max_pacing_lag_ms",
+                            "p50_pool_wait_ms",
+                            "p95_pool_wait_ms",
+                            "max_pool_wait_ms",
                             "p50_arrival_lag_ms",
                             "p95_arrival_lag_ms",
                             "p99_arrival_lag_ms",
@@ -548,6 +634,9 @@ def run_matrix(
                         )
 
                     all_summaries.append(meta)
+                    (run_dir / "experiment_summaries.json").write_text(
+                        json.dumps(all_summaries, indent=2), encoding="utf-8"
+                    )
                     print(
                         f"  [{workload} rate={rate:5.1f} r={rep}] "
                         f"arr={meta['actual_arrival_rps']} "
@@ -559,18 +648,19 @@ def run_matrix(
                         f"bs={meta['mean_batch_size_observed']} "
                         f"lag95={meta['p95_arrival_lag_ms']}ms "
                         f"sm={meta.get('sm_clock_median_mhz')}MHz "
-                        f"cpu={meta['cpu_util_mean_pct']}%"
+                        f"cpu={meta['cpu_util_mean_pct']}%",
+                        flush=True,
                     )
                     if cooldown_sec > 0:
                         time.sleep(cooldown_sec)
-        finally:
-            srv.terminate()
-            try:
-                srv.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                srv.kill()
-        if cooldown_sec > 0:
-            time.sleep(cooldown_sec)
+            finally:
+                srv.terminate()
+                try:
+                    srv.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    srv.kill()
+            if cooldown_sec > 0:
+                time.sleep(cooldown_sec)
 
     (run_dir / "experiment_summaries.json").write_text(
         json.dumps(all_summaries, indent=2), encoding="utf-8"
@@ -582,7 +672,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="MLflow-tracked controlled experiments for dbserve"
     )
-    parser.add_argument("--preset", choices=["smoke", "pilot", "ablation", "full"], default="smoke")
+    parser.add_argument(
+        "--preset",
+        choices=["smoke", "pilot", "compare_v2", "ablation", "full"],
+        default="smoke",
+    )
     parser.add_argument("--model", default="resnet50")
     parser.add_argument("--precision", default="fp16")
     parser.add_argument("--slo-ms", type=float, default=80.0)
@@ -595,6 +689,10 @@ def main() -> None:
     parser.add_argument("--cooldown-sec", type=float, default=2.0)
     parser.add_argument("--no-strict-profile", action="store_true")
     parser.add_argument("--workload", choices=["poisson", "mmpp", "closed"], default="poisson")
+    parser.add_argument("--seed-base", type=int, default=100)
+    parser.add_argument("--balance-order", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--frozen-manifest", default=None)
     parser.add_argument("--out-dir", default=None)
     args = parser.parse_args()
 
@@ -629,6 +727,36 @@ def main() -> None:
         warmup = 15
         max_images = 200
         exp_name = "dbserve-pilot"
+    elif args.preset == "compare_v2":
+        # Held-out independent-seed comparison: original goodput_aware (v1) vs v2 vs fixed/adaptive
+        policies = [
+            {"label": "fixed", "mode": "fixed"},
+            {"label": "adaptive", "mode": "adaptive"},
+            {
+                "label": "goodput_v1",
+                "mode": "goodput_aware",
+                "response_overhead_ms": 2.0,
+                "goodput_use_online_curve": False,
+                "goodput_use_clock_regime": False,
+                "goodput_use_exploration": False,
+                "goodput_uncertainty_z": 0.0,
+            },
+            {
+                "label": "goodput_v2",
+                "mode": "goodput_aware",
+                "response_overhead_ms": 6.7,
+                "goodput_use_online_curve": True,
+                "goodput_use_clock_regime": True,
+                "goodput_use_exploration": True,
+                "goodput_uncertainty_z": 0.5,
+            },
+        ]
+        rates = [30.0, 60.0, 100.0]
+        duration = args.duration or 15.0
+        repeats = args.repeats or 3
+        warmup = 15
+        max_images = 300
+        exp_name = "dbserve-compare-v2"
     elif args.preset == "ablation":
         policies = [
             {"label": "gp_full", "mode": "goodput_aware"},
@@ -678,9 +806,13 @@ def main() -> None:
         max_images=max_images,
         port=args.port,
         system_tag=args.system,
+        seed_base=args.seed_base,
         response_overhead_ms=args.response_overhead_ms,
         strict_profile=not args.no_strict_profile,
         cooldown_sec=args.cooldown_sec,
+        balance_order=args.balance_order,
+        resume=args.resume,
+        frozen_manifest_path=Path(args.frozen_manifest) if args.frozen_manifest else None,
     )
     print(f"\nSaved experiment artifacts to {run_dir}")
 

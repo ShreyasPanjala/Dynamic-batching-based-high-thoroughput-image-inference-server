@@ -3,12 +3,32 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from dbserve.scheduling.base import DispatchDecision, QueueState
 
 logger = logging.getLogger("dbserve")
+
+
+@dataclass
+class _BatchStat:
+    count: int = 0
+    ewma_ms: float = 0.0
+    ewma_var_ms: float = 0.0
+
+
+def _clock_regime(sm_clock_mhz: float | None) -> str:
+    """Bucket observed SM clock into coarse operating regimes."""
+    if sm_clock_mhz is None or sm_clock_mhz <= 0.0:
+        return "unknown"
+    if sm_clock_mhz < 900.0:
+        return "low"
+    if sm_clock_mhz < 1800.0:
+        return "mid"
+    return "boost"
 
 
 class GoodputAwarePolicy:
@@ -57,6 +77,14 @@ class GoodputAwarePolicy:
         use_adaptive_batch: bool = True,
         use_online_correction: bool = True,
         use_edf: bool = True,
+        use_online_curve: bool = False,
+        use_clock_regime: bool = False,
+        use_exploration: bool = False,
+        uncertainty_z: float = 0.0,
+        explore_min_samples: int = 3,
+        explore_interval_ms: float = 150.0,
+        explore_headroom_ms: float = 6.0,
+        clock_mhz_fn: Callable[[], float | None] | None = None,
         probe_interval_ms: float = 500.0,
         residual_decay_half_life_ms: float = 2000.0,
     ) -> None:
@@ -71,11 +99,27 @@ class GoodputAwarePolicy:
         self.ewma_alpha = max(0.01, min(1.0, ewma_alpha))
         self.strict_profile = strict_profile
 
-        # Ablation & scheduling flags
+        # Ablation & scheduling flags (v2 features default False to preserve v1 baseline exactly)
         self.use_e2e_estimate = use_e2e_estimate
         self.use_adaptive_batch = use_adaptive_batch
         self.use_online_correction = use_online_correction
         self.use_edf = use_edf
+        self.use_online_curve = use_online_curve
+        self.use_clock_regime = use_clock_regime
+        self.use_exploration = use_exploration
+        self.uncertainty_z = max(0.0, uncertainty_z)
+        self.explore_min_samples = max(1, explore_min_samples)
+        self.explore_interval_ms = max(10.0, explore_interval_ms)
+        self.explore_headroom_ms = max(0.0, explore_headroom_ms)
+        self._clock_mhz_fn = clock_mhz_fn
+        self._cached_regime: str = "unknown"
+        self._cached_regime_ts: float = -1.0
+
+        # Online per-batch & clock-regime statistics (v2)
+        self._global_batch_stats: dict[int, _BatchStat] = {}
+        self._regime_batch_stats: dict[tuple[str, int], _BatchStat] = {}
+        self.explore_total: int = 0
+        self._last_explore_ts: float | None = None
 
         # Recovery probe & time-based decay controls (prevents permanent load-shedding lockout)
         self.probe_interval_ms = max(50.0, probe_interval_ms)
@@ -250,25 +294,87 @@ class GoodputAwarePolicy:
             return gpu
         return self.intercept_ms + self.slope_ms * b
 
-    def predict_batch_ms(self, batch_size: int) -> float:
-        """Predict execution cost (server_batch_ms when e2e enabled, else gpu_ms)."""
-        base = self._base_batch_cost_ms(batch_size)
+    def _current_regime(self, now: float | None) -> str:
+        """Read GPU SM-clock regime lazily (at most once per second) without blocking."""
+        if not self.use_clock_regime or self._clock_mhz_fn is None:
+            return "unknown"
+        if (
+            now is not None
+            and self._cached_regime_ts >= 0.0
+            and (now - self._cached_regime_ts) < 1.0
+        ):
+            return self._cached_regime
+        try:
+            clk = self._clock_mhz_fn()
+        except Exception:
+            clk = None
+        self._cached_regime = _clock_regime(clk)
+        if now is not None:
+            self._cached_regime_ts = now
+        return self._cached_regime
+
+    def _lookup_online_stat(self, batch_size: int, regime: str) -> _BatchStat | None:
+        if self.use_clock_regime and regime != "unknown":
+            rs = self._regime_batch_stats.get((regime, batch_size))
+            if rs is not None and rs.count >= 3:
+                return rs
+        gs = self._global_batch_stats.get(batch_size)
+        if gs is not None and gs.count >= 1:
+            return gs
+        return None
+
+    def _batch_obs_count(self, batch_size: int, regime: str) -> int:
+        if self.use_clock_regime and regime != "unknown":
+            rs = self._regime_batch_stats.get((regime, batch_size))
+            if rs is not None:
+                return rs.count
+        gs = self._global_batch_stats.get(batch_size)
+        return gs.count if gs is not None else 0
+
+    def _update_stat(self, stat: _BatchStat, observed: float) -> None:
+        if stat.count == 0:
+            stat.ewma_ms = observed
+            stat.ewma_var_ms = 0.0
+            stat.count = 1
+            return
+        # Cap extreme single-sample outliers (> 4x current mean) during learning unless sustained
+        diff = observed - stat.ewma_ms
+        if stat.count >= 2 and observed > 4.0 * max(1.0, stat.ewma_ms):
+            stat.count += 1
+            return
+        alpha = self.ewma_alpha
+        stat.ewma_ms = alpha * observed + (1.0 - alpha) * stat.ewma_ms
+        stat.ewma_var_ms = (1.0 - alpha) * (stat.ewma_var_ms + alpha * diff * diff)
+        stat.count += 1
+
+    def predict_batch_ms(self, batch_size: int, *, regime: str | None = None) -> float:
+        """Predict execution cost using online per-batch/regime curve (v2) or offline curve (v1)."""
+        b = max(1, batch_size)
+        if self.use_online_curve:
+            eff_regime = regime if regime is not None else self._cached_regime
+            stat = self._lookup_online_stat(b, eff_regime)
+            if stat is not None:
+                std_ms = (
+                    math.sqrt(max(0.0, stat.ewma_var_ms))
+                    if stat.count >= 2
+                    else (0.15 * stat.ewma_ms)
+                )
+                return max(0.1, stat.ewma_ms + self.uncertainty_z * std_ms)
+        base = self._base_batch_cost_ms(b)
         corr = self.residual_ewma_ms if self.use_online_correction else 0.0
         return max(0.1, base + corr)
 
-    def predict_finish_ms(self, batch_size: int) -> float:
+    def predict_finish_ms(self, batch_size: int, *, regime: str | None = None) -> float:
         """Predict remaining end-to-end time until response completion."""
         extra = self.response_overhead_ms if self.use_e2e_estimate else 0.0
-        return self.predict_batch_ms(batch_size) + extra + self.safety_margin_ms
+        return self.predict_batch_ms(batch_size, regime=regime) + extra + self.safety_margin_ms
 
     def _apply_idle_decay(self, now: float) -> None:
-        """Decay positive drift residual toward 0 only after prolonged absence of observations.
+        """Decay stale positive drift residual & online batch stats during prolonged stalls.
 
-        This avoids fighting active thermal-throttle estimates while ensuring stale upward
-        corrections fade if the scheduler stops completing batches (e.g., idle or all-shed).
+        Prevents both v1 residual lockout and v2 per-batch cold-start lockout when no
+        batches complete for longer than `grace_ms`, without altering active estimates.
         """
-        if not self.use_online_correction or self.residual_ewma_ms <= 0.0:
-            return
         if self._last_observe_ts is None:
             return
         idle_ms = (now - self._last_observe_ts) * 1000.0
@@ -277,14 +383,30 @@ class GoodputAwarePolicy:
             return
         decay_ms = idle_ms - grace_ms
         factor = math.pow(0.5, decay_ms / self.residual_decay_half_life_ms)
-        self.residual_ewma_ms *= factor
-        if self.residual_ewma_ms < 0.05:
-            self.residual_ewma_ms = 0.0
-            self._consecutive_high_shifts = 0
+
+        if self.use_online_correction and self.residual_ewma_ms > 0.0:
+            self.residual_ewma_ms *= factor
+            if self.residual_ewma_ms < 0.05:
+                self.residual_ewma_ms = 0.0
+                self._consecutive_high_shifts = 0
+
+        if self.use_online_curve:
+            for b, st in self._global_batch_stats.items():
+                base = self._base_batch_cost_ms(b)
+                if st.ewma_ms > base:
+                    st.ewma_ms = base + (st.ewma_ms - base) * factor
+                    st.ewma_var_ms *= factor
+            for (_, b), st in self._regime_batch_stats.items():
+                base = self._base_batch_cost_ms(b)
+                if st.ewma_ms > base:
+                    st.ewma_ms = base + (st.ewma_ms - base) * factor
+                    st.ewma_var_ms *= factor
 
     def _should_admit_recovery_probe(self, now: float) -> bool:
         """Allow at most one controlled batch_size=1 probe per probe_interval_ms during lockout."""
-        if not self.use_online_correction or self.residual_ewma_ms <= 0.0:
+        has_v1_drift = self.use_online_correction and self.residual_ewma_ms > 0.0
+        has_v2_curve = self.use_online_curve and bool(self._global_batch_stats)
+        if not (has_v1_drift or has_v2_curve):
             return False
         ref_ts = self._last_probe_ts if self._last_probe_ts is not None else self._last_observe_ts
         if ref_ts is None:
@@ -297,11 +419,12 @@ class GoodputAwarePolicy:
             return DispatchDecision(dispatch_now=False, target_batch_size=1, wait_timeout_ms=0.0)
 
         self._apply_idle_decay(now)
+        regime = self._current_regime(now)
 
         ages = state.request_ages_ms or (state.oldest_age_ms,) * state.queue_len
         deadlines = state.request_deadlines_ms or (state.earliest_deadline_ms,) * state.queue_len
 
-        min_finish_ms = self.predict_finish_ms(1)
+        min_finish_ms = self.predict_finish_ms(1, regime=regime)
         shed_indices: list[int] = []
         viable_items: list[tuple[int, float]] = []  # (orig_idx, slack_ms)
         all_slacks: list[tuple[int, float]] = []
@@ -380,10 +503,36 @@ class GoodputAwarePolicy:
         running_min_slack = viable_slacks[0]
         for b in range(1, max_cand + 1):
             running_min_slack = min(running_min_slack, viable_slacks[b - 1])
-            if self.predict_finish_ms(b) <= running_min_slack:
+            if self.predict_finish_ms(b, regime=regime) <= running_min_slack:
                 best_b = b
             else:
                 break
+
+        # v2 bounded slack-safe exploration: when offline estimate blocks b_next that has
+        # few live observations in the current regime, probe b_next once slack safely exceeds
+        # bs=1 + explore_headroom_ms so stale low-clock curves cannot pin us at batch_size=1.
+        if (
+            self.use_exploration
+            and best_b < max_cand
+            and (
+                self._last_explore_ts is None
+                or (now - self._last_explore_ts) * 1000.0 >= self.explore_interval_ms
+            )
+        ):
+            b_next = best_b + 1
+            if self._batch_obs_count(b_next, regime) < self.explore_min_samples:
+                next_min_slack = min(viable_slacks[:b_next])
+                if next_min_slack >= (min_finish_ms + self.explore_headroom_ms):
+                    self._last_explore_ts = now
+                    self.explore_total += 1
+                    exp_sel = tuple(viable_orig_indices[:b_next]) if self.use_edf else ()
+                    return DispatchDecision(
+                        dispatch_now=True,
+                        target_batch_size=b_next,
+                        shed_indices=tuple(shed_indices),
+                        selected_indices=exp_sel,
+                        reason="goodput_explore_batch",
+                    )
 
         selected_min_slack = min(viable_slacks[:best_b])
         selected = tuple(viable_orig_indices[:best_b]) if self.use_edf else ()
@@ -409,7 +558,7 @@ class GoodputAwarePolicy:
             )
 
         # Rule (c): All pending items fit; wait if b+1 safely fits headroom
-        pred_next = self.predict_finish_ms(best_b + 1)
+        pred_next = self.predict_finish_ms(best_b + 1, regime=regime)
         headroom_ms = selected_min_slack - pred_next
         if headroom_ms <= 0.0:
             return DispatchDecision(
@@ -452,6 +601,7 @@ class GoodputAwarePolicy:
     ) -> None:
         """Update online end-to-end latency residual and H2D+postprocess overhead estimates."""
         del e2e_ms
+        # Always record recovery probes so v2's bs=1 cold-start lockout exits cleanly.
         if now is not None:
             self._last_observe_ts = now
         self.ewma_gpu_ms = (
@@ -470,6 +620,17 @@ class GoodputAwarePolicy:
             )
 
         observed = server_batch_ms if self.use_e2e_estimate else gpu_ms
+        if self.use_online_curve:
+            gstat = self._global_batch_stats.setdefault(max(1, batch_size), _BatchStat())
+            self._update_stat(gstat, observed)
+            if self.use_clock_regime:
+                regime = self._current_regime(now)
+                if regime != "unknown":
+                    rstat = self._regime_batch_stats.setdefault(
+                        (regime, max(1, batch_size)), _BatchStat()
+                    )
+                    self._update_stat(rstat, observed)
+
         base = max(0.5, self._base_batch_cost_ms(batch_size))
         raw_residual = observed - base
 

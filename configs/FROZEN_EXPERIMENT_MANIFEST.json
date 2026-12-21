@@ -1,0 +1,170 @@
+{
+  "manifest_version": "1.0",
+  "frozen_at_utc": "2026-12-21T03:13:07.316734+00:00",
+  "branch": "research/robust-inference",
+  "baseline_checkpoint_commit": "ddc0fa1",
+  "note_commit_sha": "Exact matrix commit SHA is recorded in git_sha field of every trial JSON and MLflow run (committed after this manifest file with git_dirty=False).",
+  "platform": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "python": "3.11.9",
+    "torch_cuda_available": true,
+    "torch_cuda_version": "12.8",
+    "nvidia_smi": "NVIDIA GeForce RTX 4060 Laptop GPU, 621.40, 8188 MiB, 3105 MHz, [N/A], P8"
+  },
+  "packages": {
+    "torch": "2.11.0+cu128",
+    "torchvision": "0.26.0+cu128",
+    "onnxruntime-gpu": "1.21.1",
+    "numpy": "2.4.6",
+    "pandas": "2.3.3",
+    "scipy": "1.17.1",
+    "httpx": "0.28.1",
+    "mlflow": "3.18.2",
+    "hypothesis": "6.177.1",
+    "pytest": "9.2.0",
+    "fastapi": "0.165.0",
+    "uvicorn": "0.54.0",
+    "pydantic": "2.14.4",
+    "pydantic-settings": "2.16.3",
+    "pillow": "12.3.0",
+    "psutil": "7.2.2",
+    "pynvml": "not_installed",
+    "matplotlib": "3.11.2"
+  },
+  "artifact_checksums": {
+    "configs/goodput_aware.yaml": {
+      "sha256": "6994f9ec1525909360da0245b04559f33de564f5f4061734e95f089a1b701a19",
+      "sha256_16": "6994f9ec15259093",
+      "size_bytes": 697
+    },
+    "configs/goodput_aware_v2.yaml": {
+      "sha256": "9f3ce3fca9899aba68dde7f22b35ad8c6d09175f4423771478f841caf6a7c375",
+      "sha256_16": "9f3ce3fca9899aba",
+      "size_bytes": 871
+    },
+    "configs/response_overhead_calibration.json": {
+      "sha256": "ca1c2199cda0c9f956c98233957de0c582628632e0c13caa2a8a8f9ce34ba9ed",
+      "sha256_16": "ca1c2199cda0c9f9",
+      "size_bytes": 1385
+    },
+    "configs/profiles/resnet18.json": {
+      "sha256": "710a4b4c989a5ffc65d5ca04300e04480accf5e026c8bccc7bf5c6d6ada99ff3",
+      "sha256_16": "710a4b4c989a5ffc",
+      "size_bytes": 3849
+    },
+    "configs/profiles/resnet50.json": {
+      "sha256": "d599883a001d90b3ea9fcc5e242b0fcf90e845641f9e30a9f6c74b9faac49652",
+      "sha256_16": "d599883a001d90b3",
+      "size_bytes": 3857
+    },
+    "configs/profiles/vit_b_16.json": {
+      "sha256": "2f8e78c4abef883db48c029799913904c301a9851aa8a8ffd2bfba643bdabb33",
+      "sha256_16": "2f8e78c4abef883d",
+      "size_bytes": 3860
+    },
+    "data/manifests/coco_val2017.json": {
+      "sha256": "8a2f2c9faa8eeb59d16dbf25ac2af14de9bbe38db766e3fb5f41703cdf96fa72",
+      "sha256_16": "8a2f2c9faa8eeb59",
+      "size_bytes": 629600
+    },
+    "data/manifests/imagenetv2.json": {
+      "sha256": "f40e1f62215606b2e48796ecf5e7066a46007a8ea980424cd0c047a5a8ae8475",
+      "sha256_16": "f40e1f62215606b2",
+      "size_bytes": 1394425
+    },
+    "data/manifests/robustness.json": {
+      "sha256": "21ef0676e810c75421a4b962c5292a8dfcce4ded78fa53210f6ee9d9ebb93c89",
+      "sha256_16": "21ef0676e810c754",
+      "size_bytes": 5521
+    }
+  },
+  "selected_goodput_aware_version": {
+    "version_id": "goodput_v1",
+    "config_reference": "configs/goodput_aware.yaml",
+    "matrix_policy_label": "goodput_aware",
+    "selection_rationale": "Selected honestly based on held-out independent-seed comparison (results/exp_compare_v2_fixed_heldout, seed_base=900, 36 runs): goodput_v1 outperformed goodput_v2 by 2.2x-7.5x on goodput across 30/60/100 RPS because empirical overhead (6.7 ms) + uncertainty_z=0.5 triggered severe clock-starvation shedding (bs=1.00, SM=210 MHz, 96.9% shed at 100 RPS).",
+    "effective_parameters": {
+      "mode": "goodput_aware",
+      "enable_admission_control": true,
+      "goodput_use_e2e_estimate": true,
+      "goodput_use_adaptive_batch": true,
+      "goodput_use_online_correction": true,
+      "goodput_use_edf": true,
+      "goodput_use_online_curve": false,
+      "goodput_use_clock_regime": false,
+      "goodput_use_exploration": false,
+      "goodput_uncertainty_z": 0.0,
+      "response_overhead_ms": 2.0,
+      "slo_safety_margin_ms": 2.0,
+      "strict_profile": true
+    },
+    "retained_for_future_ablation": {
+      "version_id": "goodput_v2",
+      "config_reference": "configs/goodput_aware_v2.yaml",
+      "response_overhead_calibration_reference": "configs/response_overhead_calibration.json",
+      "note": "Retained unchanged in codebase and config for follow-up comparison/ablation experiments; NOT run in the 5-policy full matrix."
+    }
+  },
+  "preserved_prior_experiments": [
+    "results/exp_pilot_remediated (seed_base=100, 15 runs, overhead calibration)",
+    "results/exp_compare_v2_heldout (seed_base=700, 36 runs, INVALID_FOR_COMPARISON - cold bs=1 lockout bug)",
+    "results/exp_compare_v2_fixed_heldout (seed_base=900, 36 runs, valid held-out v1 vs v2 vs fixed vs adaptive)",
+    "results/exp_loadgen_calib_20261220_204704 (loopback loadgen calibration 60/100/140 RPS)",
+    "results/runtime_parity_resnet50_fp32_paired.json (interleaved paired PyTorch vs ORT CUDA EP)"
+  ],
+  "full_matrix_protocol": {
+    "experiment_name": "dbserve-full-matrix",
+    "out_dir": "results/exp_full_matrix_frozen",
+    "model": "resnet50",
+    "precision": "fp16",
+    "dataset": "COCO 2017 val2017 (data/manifests/coco_val2017.json, max_images=500)",
+    "workload": "poisson",
+    "policies": [
+      "none",
+      "fixed",
+      "adaptive",
+      "slo_aware",
+      "goodput_aware"
+    ],
+    "rates_rps": [
+      10.0,
+      30.0,
+      60.0,
+      100.0,
+      140.0
+    ],
+    "repeats": 3,
+    "duration_sec": 60.0,
+    "warmup_requests": 30,
+    "slo_ms": 80.0,
+    "max_batch_size": 32,
+    "fixed_batch_size": 8,
+    "max_wait_ms": 20.0,
+    "max_queue_size": 256,
+    "note_max_queue_size": "Uniform max_queue_size=256 enforced across all 5 policies by run_experiment.py (differs from example yaml 128).",
+    "preprocess_workers": 4,
+    "cooldown_sec": 2.0,
+    "gpu_interval_sec": 0.25,
+    "seed_base": 2027,
+    "prior_seeds_disjoint": [
+      100,
+      700,
+      900
+    ],
+    "balance_order": true,
+    "rotation_scheme": "Latin-square cyclic rotation of the 5 policies per repeat block (rep=1..3); identical arrival offsets and image indices reused across all 5 policies within each (rate, rep).",
+    "total_runs": 75,
+    "system_tag": "rtx4060_d621_40",
+    "strict_profile_for_curve_policies": true,
+    "resume_enabled": true
+  },
+  "response_overhead_calibration_summary": {
+    "calibration_file": "configs/response_overhead_calibration.json",
+    "calibration_seed_base": 100,
+    "sample_count": 6545,
+    "pilot_p50_ms": 6.68,
+    "pilot_p95_ms": 21.59,
+    "selected_for_goodput_v2_ms": 6.7,
+    "used_for_goodput_v1_in_matrix_ms": 2.0
+  }
+}

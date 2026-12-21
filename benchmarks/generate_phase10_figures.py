@@ -20,6 +20,8 @@ POLICY_COLORS = {
     "adaptive": "#E69F00",
     "slo_aware": "#CC79A7",
     "goodput_aware": "#009E73",
+    "goodput_v1": "#009E73",
+    "goodput_v2": "#D55E00",
     "gp_full": "#009E73",
     "gp_no_adm": "#D55E00",
     "gp_gpu_only": "#CC79A7",
@@ -143,6 +145,24 @@ def generate_experiment_figures(
         "p95 Client Latency (ms, OK requests)",
         "p95 Latency vs Offered Load",
         "p95_latency_vs_load.png",
+    )
+    _line_plot(
+        "p99_latency_ms",
+        "p99 Client Latency (ms, OK requests)",
+        "p99 Latency vs Offered Load",
+        "p99_latency_vs_load.png",
+    )
+    _line_plot(
+        "gpu_power_mean_w",
+        "Mean Active GPU Power (W)",
+        "Active-Window GPU Power vs Offered Load",
+        "gpu_power_vs_load.png",
+    )
+    _line_plot(
+        "sm_clock_median_mhz",
+        "Median Active SM Clock (MHz)",
+        "Active-Window GPU SM Clock vs Offered Load",
+        "gpu_clock_vs_load.png",
     )
     _line_plot(
         "deadline_compliance_all",
