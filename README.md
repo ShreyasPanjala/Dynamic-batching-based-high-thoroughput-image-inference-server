@@ -11,7 +11,7 @@ An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**
 
 `dbserve` pairs off-event-loop `uint8` preprocessing, pinned host-to-device staging, on-GPU normalization, bounded admission control, and `torch.cuda.Event` kernel instrumentation with five batching policies (`none`, `fixed`, `adaptive`, `slo_aware`, and `goodput_aware`), Prometheus/Grafana observability, MLflow provenance tracking, and a decoupled open-loop Poisson/MMPP benchmark harness alongside a matched **ONNX Runtime GPU (`CUDAExecutionProvider`)** parity script.
 
-> **Status & Scientific Integrity Note (2026-12-20):** After an independent senior ML research audit flagged clock/CPU/pacing flaws in early smoke runs, the benchmark harness, `GoodputAwarePolicy`, admission control, active-window GPU telemetry, `analyze.py`, and matched ORT parity script were remediated and validated on a **5-policy sustained pilot (`n=1`, `15 s`/run)** — see [docs/POST_AUDIT_REMEDIATION.md](docs/POST_AUDIT_REMEDIATION.md) and [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md). The full multi-repeat 75-run benchmark matrix is **awaiting user approval**. Earlier Dec 3 / smoke results below are preserved for provenance only.
+> **Status & Scientific Integrity Note (2026-12-21):** Following an independent ML research audit and post-audit remediation, all benchmark findings below reflect the **held-out 36-run comparison (`seed_base=900`, `n=3` repeats × `10 s`/run, `resnet50` FP16, COCO `val2017`, `slo_ms = 80 ms`)** and **interleaved paired PyTorch vs. ONNX Runtime CUDA EP parity** — see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) and [docs/GOODPUT_V2_EVALUATION.md](docs/GOODPUT_V2_EVALUATION.md). The full 75-run matrix (`results/exp_full_matrix_frozen/`) remains incomplete (partial `none` `r=1` trials only); NVIDIA Triton container benchmarking and remote CI remain unverified.
 
 ---
 
@@ -19,11 +19,10 @@ An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**
 
 ![Throughput vs Pooled p95 Latency](docs/assets/throughput_vs_p95.png)
 
-- **4.36x higher saturated open-loop throughput (`140 req/s` Poisson):** `adaptive` reaches **37.34 RPS** (mean batch `14.40`, pooled `p95 = 2033.3 ms`) vs. `none` at **8.56 RPS** (pooled `p95 = 4994.1 ms` with request timeouts) — **2.46x lower p95 tail latency**.
-- **2.15x closed-loop scaling (`c=16`):** `fixed` reaches **62.35 RPS** (`p95 = 276.0 ms`) and `slo_aware` reaches **55.71 RPS** (`p95 = 223.3 ms`, average batch `15.12`) compared to sequential `none` at **29.05 RPS** (`p95 = 471.1 ms`).
-- **Competitive with ONNX Runtime GPU baseline (`ort_fixed`, `CUDAExecutionProvider`):** Under identical seeded `60 req/s` Poisson load, `dbserve adaptive` delivers matching throughput (**15.95 vs. 16.05 RPS**) with **2.65x lower pooled p95 latency** (**959.4 ms vs. 2543.5 ms**) by avoiding fixed wait penalties during traffic lulls.
-- **Overload protection via `slo_aware` (`slo_ms = 80`):** At `60 req/s` Poisson overload, proactive deadline-based load shedding (`65.6%` HTTP `503`) keeps served `p95` at **699.8 ms** (`p50 = 289.4 ms`) instead of allowing queue backlogs to degrade toward 5 seconds.
-- **Systems bottleneck elimination:** Moving image decode/resize off the asyncio loop (`uint8` CHW IPC payload, normalizing on GPU), using pinned CPU staging buffers, and replacing single-loop `httpx.AsyncClient` Windows IOCP contention eliminated a 60% throughput collapse on `resnet18` (`c=4 -> c=32`: `47.82 RPS` recovered to `97.47–111.19 RPS`).
+- **Batch-coalescing policies (`adaptive`, `fixed`) outperform `goodput_aware` variants under medium-to-high load (`60–100 req/s`):** On held-out `n=3` Poisson trials (`slo_ms = 80 ms`), `adaptive` achieved **`45.32 ± 7.45 req/s` goodput** (`77.7%` deadline compliance, `0.0%` shed, `58.31 ± 4.58 req/s` total successful predictions) at `60 req/s` and **`38.19 ± 8.40 req/s` goodput** (`38.4%` deadline compliance, `99.46 ± 1.43 req/s` successful predictions) at `100 req/s`. `fixed` achieved **`41.58 ± 2.96 req/s`** (`60 req/s`) and **`33.12 ± 5.67 req/s`** (`100 req/s`) goodput.
+- **Honest negative finding for `goodput_aware` (`v1` & `v2`) under tight `80 ms` SLO:** Proactive per-request admission shedding (`goodput_v1`: `51.7%–80.5%` shed; `goodput_v2`: `64.2%–96.9%` shed) kept conditional surviving-request p95 latency lower (`84.8–129.1 ms` for `v1`), but severely reduced **overall deadline compliance** (`9.90–22.59 req/s` goodput for `v1`; `1.32–10.13 req/s` for `v2`). **Evidence-supported explanation (not conclusively established causation):** heavy shedding kept batches near `bs=1.00–1.02` and coincided with GPU SM clocks dropping to `210–420 MHz` (`1.94–4.16 W`) vs. `788–900 MHz` (`7.40–9.26 W`) under `adaptive`/`fixed`.
+- **Interleaved paired ORT CUDA EP vs. PyTorch (`resnet50` FP32, `2640 MHz`):** On identical tensor batches (`top1_agreement = 1.0000`, `max_logit_abs_diff = 0.003372`), ORT CUDA EP is faster in compute-only latency at `bs=1–8` (`5.34–11.55 ms` vs. `12.76–14.37 ms`), while at `bs=16` full-batch latency with pinned H2D is comparable (`32.11 ms` PyTorch vs. `34.14 ms` ORT).
+- **Verification & Dataset Scope:** Before repository cleanup, **`78/78` automated tests passed** locally (**`84%` code coverage**) and **`15/15` robustness corpus checks passed**. The COCO `val2017` workload dataset contains **`5,000` images**; ImageNet-V2 contains **`10,000` images**, of which accuracy evaluation currently covers only the **`500`-image `resnet18` subset** (`0.5900` Top-1, `1.0000` FP32/FP16 agreement).
 
 ---
 
@@ -76,7 +75,8 @@ flowchart TD
 | **`none`** | Immediate dispatch with `batch_size = 1` | Minimal single-request latency under light traffic; saturates early under load | Baseline & strict idle latency measurement |
 | **`fixed`** | Greedily drains up to `min(fixed_batch_size, max_batch_size)` ready items; waits up to `max_wait_ms` for remaining slots | High steady-state throughput; incurs up to `max_wait_ms` queueing delay on sparse traffic | Predictable, high-rate homogeneous traffic |
 | **`adaptive`** | Maps queue depth to tiered targets (`<=2 -> 1`, `<=8 -> 8`, `>8 -> max_batch_size`) combined with arrival-rate EWMA coalescing (`ewma_arrival_rps`) | Avoids batching collapse on staggered streams while staying fast at low arrival rates | Mixed / bursty traffic without explicit SLAs |
-| **`slo_aware`** | Uses offline fitted linear latency model (`gpu_ms(b) ≈ a + c·b`) + bounded online EWMA residual calibration; dispatches when `b+1` threatens `min_slack` | Proactively sheds unachievable queued requests (`HTTP 503 Retry-After`) to protect goodput | Latency-critical services with explicit SLOs |
+| **`slo_aware`** | Uses offline fitted linear latency model (`gpu_ms(b) ≈ a + c·b`) + bounded online EWMA residual calibration; dispatches when `b+1` threatens `min_slack` | Proactively sheds unachievable queued requests (`HTTP 503 Retry-After`) to protect surviving-request latency | Latency-critical services with explicit SLOs |
+| **`goodput_aware`** | Combines `AdmissionController`, end-to-end latency estimation (`preprocess + queue + gpu + response_overhead`), optional EDF ordering, and online residual/curve calibration (`v1`/`v2`) | Bounds surviving-request p95 latency via early `503` shedding, but under tight `80 ms` SLOs on dynamically clocked laptop GPUs can under-batch (`bs≈1`) and lose goodput to `adaptive`/`fixed` | Controlled admission/SLO studies and ablation research |
 
 ---
 
@@ -104,7 +104,7 @@ flowchart TD
 │   ├── make_test_image.py          # Deterministic synthetic RGB JPEG generator
 │   ├── monitor_gpu.py              # In-process pynvml GPU telemetry sampler
 │   ├── profile_model.py            # Batch sweep GPU profiler (fits a + c*b for slo_aware)
-│   ├── run_suite.py                # Automated multi-policy benchmark runner
+│   ├── run_experiment.py           # Automated multi-policy benchmark & MLflow runner
 │   ├── system_info.py              # Hardware / CUDA / PyTorch environment snapshot
 │   └── README.md
 ├── configs/
@@ -279,41 +279,43 @@ Example `/predict` JSON response (`schemas.PredictResponse`):
 
 ---
 
-## Empirical Results (Legacy Dec 3 Snapshot — Superseded)
+## Empirical Results (Held-Out 36-Run Comparison & Paired ORT Parity)
 
-> **Audit Warning (2026-12-20):** The legacy tables below were single-trial (`n=1`, `ci95=0.0`) runs collected on driver `621.24` without `system_info.json` and compared FP32 ORT (`max_batch=16`) against FP16 PyTorch. For the **remediated, verified pilot (`n=1`, `15 s`, driver `621.40`, active-window GPU telemetry)** and the **strictly matched FP32 PyTorch vs ORT CUDA parity results**, see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) and [docs/POST_AUDIT_REMEDIATION.md](docs/POST_AUDIT_REMEDIATION.md).
+> **Metric Distinction:** **Throughput (RPS)** counts all successful HTTP `200` predictions per second, whereas **Goodput (RPS)** and **Deadline Compliance (DC)** count only successful predictions that finish within `latency_ms <= 80.0 ms` (all offered requests in the denominator).
 
-All legacy measurements below were collected on **Windows 11**, **Python 3.11.9**, **PyTorch 2.11.0+cu128**, **NVIDIA Driver 621.24**, and an **NVIDIA GeForce RTX 4060 Laptop GPU (8,188 MiB VRAM)**.
+All measurements below were collected on **Windows 11 (`10.0.26300`)**, **Python `3.11.9`**, **PyTorch `2.11.0+cu128`**, **NVIDIA Driver `621.40`**, and an **NVIDIA GeForce RTX 4060 Laptop GPU (`8,188 MiB` VRAM)** without forced GPU clock locking.
 
-### 1. Isolated GPU Kernel Profiles (`benchmarks/profile_model.py`)
+### 1. Held-Out `n=3` Poisson Comparison (`results/exp_compare_v2_fixed_heldout`, `seed_base=900`, `slo_ms = 80 ms`)
 
-| Model (Precision) | `bs=1` GPU ms (img/s) | `bs=16` GPU ms (img/s) | `bs=32` GPU ms (img/s) | Peak VRAM @ `bs=32` | Linear Fit (`a + c·b`) |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| `resnet18` (`fp32`) | 6.02 ms (166.2) | 8.04 ms (1989.3) | 16.49 ms (1940.7) | 269.1 MiB | `4.306 + 0.3322·b` |
-| `resnet50` (`fp16`) | 15.28 ms (65.5) | 14.62 ms (1094.5) | 24.64 ms (1298.7) | 288.4 MiB | `13.167 + 0.2645·b` |
-| `vit_b_16` (`fp16`) | 17.11 ms (58.4) | 36.34 ms (440.3) | 72.67 ms (440.4) | 524.8 MiB | `11.435 + 1.8244·b` |
+| Rate | Policy | Throughput (RPS ± 95% CI) | Goodput ≤80 ms (RPS ± 95% CI) | DC (All) | Shed (%) | Pooled p95 (ms) | Avg Batch | SM MHz |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | `fixed` | `29.52 ± 3.45` | **`24.80 ± 3.62`** | **0.8401** | 0.0% | 100.3 | 1.97 | 562 |
+| 30 | `adaptive` | `28.27 ± 4.95` | `23.16 ± 8.76` | 0.8153 | 0.0% | 1559.8* | 3.39 | 525 |
+| 30 | `goodput_v1` | `24.85 ± 2.09` | `22.59 ± 1.77` | 0.7658 | 15.8% | **84.8** | 1.02 | 660 |
+| 30 | `goodput_v2` | `10.56 ± 19.14` | `9.13 ± 17.28` | 0.3097 | 64.2% | 97.2 | 1.02 | 332 |
+| 60 | `adaptive` | `58.31 ± 4.58` | **`45.32 ± 7.45`** | **0.7773** | 0.0% | 103.8 | 3.32 | 900 |
+| 60 | `fixed` | `58.36 ± 4.62` | `41.58 ± 2.96` | 0.7125 | 0.0% | 112.2 | 3.38 | 792 |
+| 60 | `goodput_v1` | `28.19 ± 0.93` | `22.29 ± 3.69` | 0.3818 | 51.7% | **97.5** | 1.01 | 642 |
+| 60 | `goodput_v2` | `13.89 ± 4.12` | `10.13 ± 3.22` | 0.1733 | 76.2% | 111.4 | 1.00 | 420 |
+| 100 | `adaptive` | **`99.46 ± 1.43`** | **`38.19 ± 8.40`** | **0.3839** | 0.0% | 349.4 | 8.81 | 788 |
+| 100 | `fixed` | `97.83 ± 7.55` | `33.12 ± 5.67` | 0.3353 | 0.9% | 463.9 | 5.95 | 898 |
+| 100 | `goodput_v1` | `19.40 ± 2.92` | `9.90 ± 3.57` | 0.0996 | 80.5% | **129.1** | 1.00 | 460 |
+| 100 | `goodput_v2` | `3.06 ± 2.35` | `1.32 ± 2.41` | 0.0133 | **96.9%** | 431.6 | 1.00 | 210 |
 
-### 2. End-to-End `resnet50` (`fp16`) vs. ONNX Runtime GPU (`CUDAExecutionProvider`)
+*\*`adaptive r=30` pooled p95 reflects one outlier repeat (`r2`, `480 MHz`, `p95 = 1872.7 ms`); `r1` was `176.3 ms` and `r3` was `83.7 ms`.*
 
-Measured using `run_suite.py --quick` (`slo_ms = 80.0 ms`; recorded while laptop GPU operated in a ~4.6–5.8 W low-power SM clock state):
+### 2. Interleaved Paired PyTorch vs. ONNX Runtime CUDA EP (`results/runtime_parity_resnet50_fp32_paired.json`)
 
-| Workload | Policy / Baseline | Throughput (RPS) | Shed Rate | Pooled p50 (ms) | Pooled p95 (ms) | Avg Batch |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| Closed `c=16` | `none` | 29.05 | 0.0% | 397.1 | 471.1 | 1.00 |
-| Closed `c=16` | `fixed` (`B=8`) | **62.35** | 0.0% | **91.4** | 276.0 | 7.52 |
-| Closed `c=16` | `adaptive` | 55.96 | 0.0% | 108.4 | 264.6 | 7.70 |
-| Closed `c=16` | `slo_aware` | 55.71 | 2.5% | 134.0 | **223.3** | 15.12 |
-| Poisson `60 req/s` | `none` | 10.41 | 0.0% | 4458.2 | 4920.4 | 1.00 |
-| Poisson `60 req/s` | `fixed` (`B=8`) | 15.48 | 0.0% | 563.6 | 1356.0 | 6.07 |
-| Poisson `60 req/s` | `adaptive` | 15.95 | 0.0% | 402.6 | 959.4 | 9.69 |
-| Poisson `60 req/s` | `ort_fixed` (`CUDAExecutionProvider`, `B=16`) | **16.05** | 0.0% | 1047.0 | 2543.5 | 14.59 |
-| Poisson `60 req/s` | `slo_aware` (`slo_ms=80`) | 7.51 | 65.6% | **289.4** | **699.8** | 3.59 |
-| Poisson `140 req/s` | `none` | 8.56 | 0.0% | 4896.9 | 4994.1 | 1.00 |
-| Poisson `140 req/s` | `fixed` (`B=8`) | 34.95 | 0.0% | 1705.5 | 2849.5 | 7.82 |
-| Poisson `140 req/s` | `adaptive` | **37.34** | 0.0% | 1330.4 | **2033.3** | 14.40 |
-| Poisson `140 req/s` | `ort_fixed` (`CUDAExecutionProvider`, `B=16`) | 36.30 | 0.0% | **993.5** | 2306.9 | 15.77 |
+Strictly matched `resnet50` (`IMAGENET1K_V2`, FP32 NCHW, all rows at `2640 MHz`, `top1_agreement = 1.0000`, `max_logit_abs_diff = 0.003372`):
 
-For detailed stage latency breakdowns, latency CDFs, batch histograms, goodput plots, and root-cause analyses, see [docs/REPORT.md](docs/REPORT.md).
+| Batch Size | PyTorch Compute / Full (ms) | ORT CUDA Compute / Full (ms) |
+| ---: | ---: | ---: |
+| `1` | `14.36 / 15.10` | **`5.34 / 6.33`** |
+| `4` | `14.37 / 15.67` | **`6.66 / 8.63`** |
+| `8` | `12.76 / 15.82` | **`11.55 / 15.15`** |
+| `16` | `26.98` / **`32.11`** | **`26.17`** / `34.14` |
+
+See [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md), [docs/GOODPUT_V2_EVALUATION.md](docs/GOODPUT_V2_EVALUATION.md), and [docs/REPORT.md](docs/REPORT.md) (historical Dec 3 phase report) for full details.
 
 ---
 

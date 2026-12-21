@@ -1,2 +1,2 @@
 $ErrorActionPreference = "Stop"
-.\.venv\Scripts\python benchmarks/run_suite.py
+.\.venv\Scripts\python -m benchmarks.run_experiment --preset full --resume

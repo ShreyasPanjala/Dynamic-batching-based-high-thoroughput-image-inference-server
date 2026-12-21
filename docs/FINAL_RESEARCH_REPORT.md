@@ -1,78 +1,74 @@
-# Final Research Report — `dbserve` Post-Audit Remediation & Pilot Findings
+# Final Research Report — `dbserve` Post-Audit Remediation & Held-Out Evaluation
 
-> **Scientific Integrity Notice (2026-12-20)**: All previous Phase 8 smoke numbers (`results/exp_smoke_20261220_194204/`) and the prior Phase 9 ORT comparison table have been **withdrawn** from comparative claims after an independent senior audit found `210 MHz` idle GPU downclocking, `99.9%` CPU starvation from busy-spin pacing, `174–353 ms` arrival lag spikes, drain-diluted `actual_arrival_rps`, and an apples-to-oranges ORT table. All prior raw artifacts are preserved intact with `INVALID_FOR_COMPARISON.md` notices.  
-> Every figure below is measured directly on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, **NVIDIA GeForce RTX 4060 Laptop GPU** (`8188 MiB`, driver `621.40`, `torch==2.11.0+cu128`). Pilot runs are **`n=1` (`15 s`/run)** — NOT final multi-repeat statistical proof. The full 75-run matrix awaits user approval.
+> **Scientific Integrity Notice (2026-12-21)**: Earlier Phase 8 smoke numbers (`results/exp_smoke_20261220_194204/`) and the prior sequential ORT comparison (`results/runtime_parity_resnet50_fp32.json`) have been **withdrawn** from comparative claims and preserved with `INVALID_FOR_COMPARISON.md` notices.  
+> Every figure below is measured directly on `Windows-10-10.0.26300-SP0`, Python `3.11.9`, **NVIDIA GeForce RTX 4060 Laptop GPU** (`8188 MiB`, driver `621.40`, `torch==2.11.0+cu128`) with **no forced GPU clock locking**.  
+> **Experiment Status**: The held-out **36-run comparison (`seed_base=900`, `n=3` repeats × `10 s`/run)** is complete and reported below. The **full 75-run matrix (`results/exp_full_matrix_frozen/`) remains incomplete** (partial `none` `r=1` trials at 10/30/60/100 RPS only). **Triton benchmarking and remote CI remain unverified.**
 
-## 1. Engineering Fixes Completed in Post-Audit Remediation
-See [POST_AUDIT_REMEDIATION.md](POST_AUDIT_REMEDIATION.md) for the complete finding-by-finding table. Key fixes:
-- **Decoupled open-loop load generator (`benchmarks/loadgen.py`)**: Single pacing thread + `Barrier`-initialized `httpx.Client` worker pool (skipping Windows root CA reload on `http://`). Tracks `t_scheduled`, `t_dispatch`, `t_send`, `t_recv`, `pacing_lag_ms`, `client_pool_wait_ms`, `late_arrivals`, `past_window_requests`, `unaccounted_requests`, and computes `actual_arrival_rps` over the **arrival span** (not drain time).
-- **Scheduler & API hardening**:
-  - `GoodputAwarePolicy`: Added time-based residual decay during inactivity + controlled single-request recovery probes (`probe_interval_ms=500 ms`) to eliminate permanent load-shedding lockout without artificially lowering predicted latency.
-  - Added optional Earliest Deadline First (`use_edf=True`) ordering with exact 1-to-1 request-to-prediction mapping via `DispatchDecision.selected_indices`.
-  - Validated `X-Deadline-Ms` (`NaN`/`inf`/`<=0` rejected HTTP `400`); enforced `AdmissionController` and Prometheus metrics on `/predict/batch`; added strict profile compatibility verification (`strict_profile=True`).
-- **Active-window GPU telemetry & MLflow provenance (`benchmarks/run_experiment.py`, `benchmarks/analyze.py`, `benchmarks/monitor_gpu.py`)**: Sliced GPU CSVs strictly to `[t_wall_start, t_wall_end]`, fixed `analyze.py` safe dot-filename mapping & `policy_label` ablation grouping & per-trial goodput & plot stratification, hardened `monitor_gpu.py` against transient `NVMLError_Unknown`, and logged complete configs (`preprocess_workers`, `profile_sha16`, `response_overhead_ms`, `strict_profile`, `goodput_use_edf`, unique `experiment_run_id`).
+---
 
-## 2. Verified Re-Profiles (`configs/profiles/*.json`, Driver `621.40`, No Forced Clocks)
+## 1. Quality, Dataset, and Robustness Verification Scope
+- **Automated Tests (before cleanup)**: **`78/78` passed** locally, **`84%` code coverage** (`pytest --cov=dbserve --cov-report=term-missing`, excluding `benchmarks/analyze.py` headless `Agg` backend fix applied during cleanup).
+- **Robustness Corpus (`data/manifests/robustness.json`, `cpu`, `seed=2026`)**: **`15/15` passed** (`valid=10`, `corrupted=4`, `rejected=1`).
+- **COCO 2017 `val2017` (`data/manifests/coco_val2017.json`)**: **`5,000` images** verified; used for realistic end-to-end serving benchmarks.
+- **ImageNet-V2 Matched Frequency (`data/manifests/imagenetv2.json`)**: **`10,000` images** across `1,000` numeric classes verified; **accuracy evaluation currently covers only the `500`-image `resnet18` subset** (`seed=42`, `cuda:0`: FP32 Top-1 `0.5900`, Top-5 `0.8220`, FP16 Top-1 `0.5900`, FP32/FP16 agreement `1.0000`, sequential/batched agreement `1.0000`). Full `n=10,000` and `resnet50`/`vit_b_16` accuracy evaluations remain pending.
 
-| Model (Precision) | `bs=1` GPU / Srv (ms) | `bs=16` GPU / Srv (ms) | `bs=32` GPU / Srv (ms) | Median SM Clock | Mean Power / Temp |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `resnet18` (`fp32`) | 7.97 / 11.92 | 8.04 / 10.11 | 16.46 / 20.61 | `2640 MHz` | `35.16 W` / `43.9°C` |
-| `resnet50` (`fp16`) | 24.34 / 26.27 | 23.38 / 55.11 | 24.78 / 29.47 | `1342.5 MHz` (ramped `630->2640`) | `21.47 W` / `42.4°C` |
-| `vit_b_16` (`fp16`) | 24.78 / 29.67 | 36.89 / 83.56 | 72.54 / 129.33 | `2640 MHz` | `51.56 W` / `50.2°C` |
+---
 
-*Key hardware observation*: Under eager CPU-launched `resnet50` FP16 small batches (`bs=1–12`), the laptop GPU governor downclocks to `630–1200 MHz` (`7–12 W`), only holding `2640 MHz` at `bs=24–32`. This distorts linear fitting (`intercept=25.41, slope=0.01`).
+## 2. Engineering Fixes Completed in Post-Audit Remediation
+See [POST_AUDIT_REMEDIATION.md](POST_AUDIT_REMEDIATION.md) for the complete finding-by-finding trace. Key fixes:
+- **Decoupled open-loop load generator (`benchmarks/loadgen.py`)**: Single pacing thread + `http.client.HTTPConnection` keep-alive pool with pre-encoded raw multipart bytes and generous bounded worker headroom (`unaccounted_requests=0`, `unsent_requests=0`, `client_saturated_count=0` across all 36/36 held-out trials at 30–100 RPS; `33/36` trials achieved `p95_arrival_lag_ms <= 5.0 ms`).
+- **Scheduler & API hardening (`src/dbserve/`)**: Added time-based residual decay and controlled single-request recovery probes (`probe_interval_ms=500 ms`) to `GoodputAwarePolicy`; added optional Earliest Deadline First (`use_edf=True`) ordering; validated `X-Deadline-Ms` (`HTTP 400` on invalid/non-finite); enforced `AdmissionController` on `/predict/batch`; added `strict_profile=True` compatibility checking.
+- **Active-window GPU telemetry & provenance (`benchmarks/run_experiment.py`, `benchmarks/analyze.py`, `benchmarks/monitor_gpu.py`)**: Sliced GPU CSVs strictly to `[t_wall_start, t_wall_end]`, fixed dot-filename CSV lookup and `policy_label` grouping in `analyze.py`, hardened `monitor_gpu.py` against transient NVML errors, and logged complete configs to MLflow.
 
-## 3. Remediated Sustained Pilot (`results/exp_pilot_remediated`, `resnet50` FP16, COCO `val2017`, `slo=80 ms`, `preprocess_workers=4`, `n=1` rep × `15 s`)
+---
 
-*All 5 policies replayed identical Poisson arrival schedules and image index sequences. `unaccounted_requests = 0` on all 15/15 runs. Logged to MLflow experiment `dbserve-pilot` (`exp=3`).*
+## 3. Held-Out 36-Run Comparison (`results/exp_compare_v2_fixed_heldout`, `seed_base=900`, `slo_ms = 80 ms`)
+*`resnet50` FP16, COCO `val2017`, `n=3` repeats × `10 s`/run, `preprocess_workers=4`, `unaccounted=0`, `unsent=0`, `client_saturated=0` on all 36/36 trials.*
 
-| Policy | Rate (req/s) | Actual Arr (req/s) | Tput (OK/s) | Goodput ≤80 ms (req/s) | DC (All) | Shed (503) | Timeout | p95 Lat (ms) | p95 Lag (ms) | Avg Batch | SM MHz | CPU (%) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `none` | 10 | 9.74 | 9.64 | **9.31** | **0.9655** | 0.0% | 0.0% | 78.84 | 0.37 | 1.00 | 390 | 48.8 |
-| `fixed` | 10 | 9.74 | 9.62 | 7.23 | 0.7517 | 0.0% | 0.0% | 102.55 | 0.32 | 1.26 | 270 | 44.8 |
-| `adaptive` | 10 | 9.74 | 9.62 | 8.16 | 0.8483 | 0.0% | 0.0% | 97.65 | 0.33 | 1.18 | 330 | 48.4 |
-| `slo_aware` | 10 | 9.74 | 9.52 | 1.45 | 0.1517 | 0.7% | 0.0% | 157.69 | 0.53 | 1.53 | 240 | 58.6 |
-| `goodput_aware` | 10 | 9.74 | 9.23 | 9.10 | 0.9448 | 4.1% | 0.0% | **75.61** | 0.63 | 1.00 | 293 | 68.0 |
-| `none` | 30 | 29.57 | 29.32 | 20.65 | 0.7043 | 0.0% | 0.0% | 173.48 | 1.55 | 1.00 | 1020 | 63.0 |
-| `fixed` | 30 | 29.57 | 29.45 | **28.38** | **0.9639** | 0.0% | 0.0% | **76.20** | 1.58 | 1.80 | 630 | 58.8 |
-| `adaptive` | 30 | 29.57 | 29.48 | 28.08 | 0.9526 | 0.0% | 0.0% | 78.07 | 1.62 | 1.82 | 630 | 59.1 |
-| `slo_aware` | 30 | 29.57 | 25.05 | 3.43 | 0.1174 | 14.2% | 0.0% | 163.71 | 2.62 | 2.67 | 390 | 99.95 |
-| `goodput_aware` | 30 | 29.57 | 24.83 | 23.23 | 0.7901 | 15.6% | 0.0% | 82.64 | 1.60 | 1.04 | 720 | 69.8 |
-| `none` | 60 | 50.97* | 44.23 | 1.19 | 0.0269 | 0.0% | 0.0% | 3,336.10 | 2,400.29* | 1.00 | 885 | 66.8 |
-| `fixed` | 60 | 59.51 | **59.19** | 51.69 | 0.8732 | 0.0% | 0.0% | 93.85 | 2.66 | 3.05 | 968 | 63.1 |
-| `adaptive` | 60 | 59.52 | 59.15 | **51.85** | **0.8765** | 0.0% | 0.0% | 100.93 | 2.64 | 3.14 | 915 | 63.5 |
-| `slo_aware` | 60 | 59.52 | 39.70 | 3.31 | 0.0561 | 32.8% | 0.0% | 302.63 | 3.58 | 4.21 | 465 | 99.96 |
-| `goodput_aware` | 60 | 59.52 | 31.32 | 25.21 | 0.4265 | **47.0%** | 0.0% | **90.70** | 2.56 | 1.00 | 915 | 71.2 |
+> **Metric Distinction:** **Throughput (RPS)** measures all successful HTTP `200` predictions per second. **Goodput (RPS)** and **Deadline Compliance (DC)** measure only predictions completing within `latency_ms <= 80.0 ms` out of all offered requests.
 
-*\*`none r=60` saturated the 150-worker HTTP client pool due to `3.34 s` server queueing, explicitly surfaced by `p95_arrival_lag_ms = 2,400.29 ms`.*
+| Rate | Policy | Throughput (RPS ± 95% CI) | Goodput ≤80 ms (RPS ± 95% CI) | DC (All) | Shed (%) | Pooled p95 (ms) | Avg Batch | GPU Util (%) | SM MHz | Power (W) |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | `fixed` | `29.52 ± 3.45` | **`24.80 ± 3.62`** | **0.8401** | 0.0% | 100.3 | 1.97 | 26.0 | 562 | 6.19 |
+| 30 | `adaptive` | `28.27 ± 4.95` | `23.16 ± 8.76` | 0.8153 | 0.0% | 1559.8* | 3.39 | 26.0 | 525 | 5.70 |
+| 30 | `goodput_v1` | `24.85 ± 2.09` | `22.59 ± 1.77` | 0.7658 | 15.8% | **84.8** | 1.02 | 31.7 | 660 | 5.49 |
+| 30 | `goodput_v2` | `10.56 ± 19.14` | `9.13 ± 17.28` | 0.3097 | 64.2% | 97.2 | 1.02 | 21.8 | 332 | 3.31 |
+| 60 | `adaptive` | `58.31 ± 4.58` | **`45.32 ± 7.45`** | **0.7773** | 0.0% | 103.8 | 3.32 | 29.9 | 900 | 7.40 |
+| 60 | `fixed` | `58.36 ± 4.62` | `41.58 ± 2.96` | 0.7125 | 0.0% | 112.2 | 3.38 | 28.9 | 792 | 7.43 |
+| 60 | `goodput_v1` | `28.19 ± 0.93` | `22.29 ± 3.69` | 0.3818 | 51.7% | **97.5** | 1.01 | 30.5 | 642 | 6.69 |
+| 60 | `goodput_v2` | `13.89 ± 4.12` | `10.13 ± 3.22` | 0.1733 | 76.2% | 111.4 | 1.00 | 25.4 | 420 | 4.16 |
+| 100 | `adaptive` | **`99.46 ± 1.43`** | **`38.19 ± 8.40`** | **0.3839** | 0.0% | 349.4 | 8.81 | 27.7 | 788 | 9.12 |
+| 100 | `fixed` | `97.83 ± 7.55` | `33.12 ± 5.67` | 0.3353 | 0.9% | 463.9 | 5.95 | 25.2 | 898 | 9.26 |
+| 100 | `goodput_v1` | `19.40 ± 2.92` | `9.90 ± 3.57` | 0.0996 | 80.5% | **129.1** | 1.00 | 30.1 | 460 | 5.18 |
+| 100 | `goodput_v2` | `3.06 ± 2.35` | `1.32 ± 2.41` | 0.0133 | **96.9%** | 431.6 | 1.00 | 8.2 | **210** | **1.94** |
 
-### Critical Scientific Finding (Reverses Prior Invalid Smoke Narrative)
-Once CPU starvation, pacing lag, and `preprocess_workers=4` were fixed, **`fixed` and `adaptive` substantially outperformed `goodput_aware` at 30–60 req/s** (`51.69–51.85 req/s` goodput, `87.3–87.7%` compliance vs `25.21 req/s`, `42.7%` compliance). Root cause:
-1. `configs/profiles/resnet50.json` recorded `bs=2` at **`57.37 ms`** (`630 MHz` low clock), causing `goodput_aware` to refuse batching (`bs_mean = 1.00–1.04`) and aggressively shed **`15.6%–47.0%`** of requests.
-2. Meanwhile, `fixed`/`adaptive` coalesced to `bs=1.8–3.1`, naturally keeping SM clocks higher and doubling goodput with zero shedding.
-3. Measured `client_server_gap_p50_ms` was **`5.40–9.91 ms`** across all 15 runs (vs hard-coded `response_overhead_ms = 2.0 ms`).
+*\*`adaptive r=30` pooled p95 reflects one outlier repeat (`r2`, `480 MHz`, `p95 = 1872.7 ms`); `r1` was `176.3 ms` and `r3` was `83.7 ms`.*
 
-## 4. Matched Runtime Parity: PyTorch FP32 vs ONNX Runtime CUDA EP FP32 (`results/runtime_parity_resnet50_fp32.{json,csv}`)
-*Strictly matched weights (`IMAGENET1K_V2`), precision (`fp32`, NCHW), tensor inputs, batch sizes, and timing boundaries. Numerical parity at `bs=4`: `max_logit_abs_diff = 0.003372`, `mean_logit_abs_diff = 0.000489`, **`top1_agreement = 1.0000`**.*
+### Key Scientific Findings (Honest Negative Result for `goodput_aware`)
+1. **`adaptive` and `fixed` outperform `goodput_v1` and `goodput_v2` under medium-to-high workloads (`60–100 req/s`)**: At `60 req/s`, `adaptive` achieves `45.32 req/s` goodput (`77.7%` DC) vs. `22.29 req/s` (`goodput_v1`) and `10.13 req/s` (`goodput_v2`). At `100 req/s`, `adaptive` achieves `38.19 req/s` goodput (`38.4%` DC) vs. `9.90 req/s` (`goodput_v1`) and `1.32 req/s` (`goodput_v2`).
+2. **Evidence-supported explanation — GPU clock starvation (not conclusively established causation)**: Raising `response_overhead_ms` from `2.0 ms` to the empirical median `6.7 ms` (`configs/response_overhead_calibration.json`) plus `uncertainty_z=0.5` pushed `goodput_v2`'s `bs=1` completion estimates near the `80 ms` SLO, shedding `64.2%–96.9%` of requests before batches could coalesce (`bs = 1.00–1.02`). In the observed telemetry, this coincided with SM clocks dropping to `210–420 MHz` (`1.94–4.16 W`) compared to `788–900 MHz` (`7.40–9.26 W`) under `adaptive`/`fixed`. Because GPU clocks were not locked in a controlled ablation, GPU clock starvation is an **evidence-supported explanation**, not conclusively established causation.
+3. **Surviving-request latency vs. system goodput**: `goodput_v1` achieved the lowest **conditional p95 latency among non-shed requests** (`84.8 / 97.5 / 129.1 ms`), but at the cost of shedding `15.8%–80.5%` of offered traffic, lowering overall deadline compliance.
+
+---
+
+## 4. Interleaved Paired Runtime Parity: PyTorch FP32 vs ONNX Runtime CUDA EP FP32
+*Source: `results/runtime_parity_resnet50_fp32_paired.{json,csv}`. Interleaved measurements inside a single loop (`IMAGENET1K_V2`, FP32 NCHW, all 8/8 rows at `2640.0 MHz`, `full > compute` on every row). Numerical parity at `bs=4`: `max_logit_abs_diff = 0.003372`, `mean_logit_abs_diff = 0.000489`, **`top1_agreement = 1.0000`**.*
 
 | Backend | BS | Compute-Only (ms) | Compute (img/s) | Full Batch (ms) | Full (img/s) | SM MHz | Power (W) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `pytorch_fp32_nchw` | 1 | 30.70 | 32.6 | 28.65 | 34.9 | 2640 | 19.9 |
-| `onnxruntime_cuda_fp32` | 1 | **10.07** | **99.3** | **10.66** | **93.8** | 1395 | 14.3 |
-| `pytorch_fp32_nchw` | 4 | 27.39 | 146.0 | 40.99 | 97.6 | 1200 | 14.1 |
-| `onnxruntime_cuda_fp32` | 4 | **11.35** | **352.6** | **11.38** | **351.5** | 2640 | 19.8 |
-| `pytorch_fp32_nchw` | 8 | 35.81 | 223.4 | 45.53 | 175.7 | 2055 | 25.5 |
-| `onnxruntime_cuda_fp32` | 8 | **12.25** | **653.2** | **14.71** | **544.0** | 2640 | 38.7 |
-| `pytorch_fp32_nchw` | 16 | 27.82 | 575.2 | 42.87 | 373.2 | 2640 | 49.5 |
-| `onnxruntime_cuda_fp32` | 16 | **26.10** | **613.1** | **31.60** | **506.4** | 2640 | 68.6 |
+| `pytorch_fp32_nchw` | 1 | 14.36 | 69.6 | 15.10 | 66.2 | 2640 | — |
+| `onnxruntime_cuda_fp32` | 1 | **5.34** | **187.3** | **6.33** | **158.0** | 2640 | — |
+| `pytorch_fp32_nchw` | 4 | 14.37 | 278.4 | 15.67 | 255.3 | 2640 | — |
+| `onnxruntime_cuda_fp32` | 4 | **6.66** | **600.6** | **8.63** | **463.5** | 2640 | — |
+| `pytorch_fp32_nchw` | 8 | 12.76 | 627.0 | 15.82 | 505.7 | 2640 | — |
+| `onnxruntime_cuda_fp32` | 8 | **11.55** | **692.6** | **15.15** | **528.1** | 2640 | — |
+| `pytorch_fp32_nchw` | 16 | 26.98 | 593.0 | **32.11** | **498.3** | 2640 | — |
+| `onnxruntime_cuda_fp32` | 16 | **26.17** | **611.4** | 34.14 | 468.7 | 2640 | — |
 
-- **NVIDIA Triton Inference Server**: **BLOCKED** (`docker` CLI not installed on host).
+---
 
-## 5. Accuracy & Robustness Verification (Unchanged, Verified)
-- **ImageNet-V2 (`resnet18`, `cuda:0`, `n=500`, `seed=42`)**: FP32 Top-1 `0.5900`, Top-5 `0.8220`, FP16 Top-1 `0.5900`, FP32/FP16 agree `1.0000`, seq/batch agree `1.0000` (`n=32`). Preprocessing `max_abs_diff = 0.000000` vs `torchvision` transforms across all 3 models.
-- **Robustness corpus (`cpu`, `seed=2026`)**: `15/15` passed.
-
-## 6. Next Steps Pending User Approval
-1. Approve committing remediated code (eliminates `git_dirty=True`).
-2. Address `goodput_aware`'s low-clock batch-shrinking feedback loop & update `response_overhead_ms` from `2.0 ms` to measured `~6–7 ms`.
-3. Approve running the **full 75-run matrix**, **ablation preset**, `resnet18`/`vit_b_16` serving validation, and full **`n=10,000` ImageNet-V2** evaluation.
+## 5. Pending Experiments & Unverified Baselines
+- **Full 75-run matrix (`configs/FROZEN_EXPERIMENT_MANIFEST.json`, `results/exp_full_matrix_frozen/`)**: **Incomplete** (currently holds partial `none` `r=1` trials at `10/30/60/100 RPS`). Resumable without modifying frozen provenance via `python -m benchmarks.run_experiment --preset full --resume`.
+- **NVIDIA Triton Inference Server**: **Unverified** (`docker` CLI not installed on host).
+- **Remote GitHub Actions CI**: **Unverified** until branch push & GitHub Actions completion.
+- **Full `n=10,000` ImageNet-V2 evaluation (`resnet18`, `resnet50`, `vit_b_16`)**: **Pending**.

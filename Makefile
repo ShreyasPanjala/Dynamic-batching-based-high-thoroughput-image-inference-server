@@ -26,10 +26,10 @@ profile:
 	$(PYTHON) benchmarks/profile_model.py
 
 bench-quick:
-	$(PYTHON) benchmarks/run_suite.py --quick
+	$(PYTHON) -m benchmarks.run_experiment --preset smoke --policies none,fixed,adaptive,slo_aware,goodput_aware
 
 bench-full:
-	$(PYTHON) benchmarks/run_suite.py
+	$(PYTHON) -m benchmarks.run_experiment --preset full --resume
 
 docker-build:
 	docker build -t dbserve:latest .

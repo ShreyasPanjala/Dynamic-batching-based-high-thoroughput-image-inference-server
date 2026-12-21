@@ -1,2 +1,2 @@
 $ErrorActionPreference = "Stop"
-.\.venv\Scripts\python benchmarks/run_suite.py --quick
+.\.venv\Scripts\python -m benchmarks.run_experiment --preset smoke --policies none,fixed,adaptive,slo_aware,goodput_aware
