@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from dbserve import __version__
 from dbserve.config import Settings, load_settings
@@ -91,6 +95,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.state.settings = cfg
 
+    if cfg.cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["*"],
+            expose_headers=["X-Request-ID", "Retry-After"],
+        )
+
+    web_dir = Path(__file__).resolve().parents[2] / "web"
+    if web_dir.is_dir():
+
+        @application.get("/ui", include_in_schema=False)
+        async def ui_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/ui/")
+
+        application.mount("/ui", StaticFiles(directory=str(web_dir), html=True), name="web_ui")
+
     @application.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         req_id = getattr(request.state, "request_id", None)
@@ -155,6 +178,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cancelled_total=s.cancelled_total,
             ewma_arrival_rps=round(s.ewma_arrival_rps, 2),
             ewma_gpu_ms=round(s.ewma_gpu_ms, 3),
+        )
+
+    @application.get("/events")
+    async def events(request: Request) -> StreamingResponse:
+        """Stream real-time scheduler telemetry over Server-Sent Events (SSE)."""
+
+        async def event_stream() -> AsyncIterator[str]:
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    s: Scheduler = application.state.scheduler
+                    payload: dict[str, Any] = {
+                        "mode": s.mode,
+                        "model_name": getattr(s.model, "model_name", cfg.model_name),
+                        "device": str(s.model.device),
+                        "precision": getattr(s.model, "precision", cfg.precision),
+                        "processed": s.total,
+                        "batches": s.batches,
+                        "batch_histogram": s.batch_hist,
+                        "queued": s.queue.qsize(),
+                        "shed_total": s.shed_total,
+                        "timeout_total": s.timeout_total,
+                        "cancelled_total": s.cancelled_total,
+                        "ewma_arrival_rps": round(s.ewma_arrival_rps, 2),
+                        "ewma_gpu_ms": round(s.ewma_gpu_ms, 3),
+                        "ts_ms": round(time.time() * 1000.0, 1),
+                    }
+                    yield f"data: {json.dumps(payload)}\n\n"
+                    await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                return
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
         )
 
     @application.get("/metrics")
