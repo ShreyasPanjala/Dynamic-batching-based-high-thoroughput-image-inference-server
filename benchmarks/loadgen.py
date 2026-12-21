@@ -471,7 +471,7 @@ def run_load(
         # when not needed; still large enough to keep slow servers from stalling open-loop load.
         worker_count = min(
             max_open_loop_workers,
-            max(concurrency, min(planned_count or 1, 128), int(peak_rate * 3.5)),
+            max(concurrency, min(planned_count or 1, 128), int(peak_rate * 5.5)),
         )
         worker_count = max(1, worker_count)
 
@@ -578,7 +578,7 @@ def run_load(
 
         try:
             with ThreadPoolExecutor(max_workers=worker_count) as ex:
-                ready = threading.Barrier(worker_count, timeout=30.0)
+                ready = threading.Barrier(worker_count, timeout=60.0)
 
                 def _prewarm_http(_: int) -> None:
                     _get_conn()
