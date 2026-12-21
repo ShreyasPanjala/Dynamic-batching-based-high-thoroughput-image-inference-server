@@ -7,6 +7,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncIterator
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -395,6 +396,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 tensor = await preprocessor.preprocess(content)
             except (ImageTooLargeError, Image.DecompressionBombError) as exc:
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
+            except BrokenProcessPool as exc:
+                raise HTTPException(
+                    status_code=500, detail="Preprocessor worker pool failed"
+                ) from exc
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="Invalid image") from exc
             finally:
@@ -521,6 +526,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 tensors = await preprocessor.preprocess_many(contents)
             except (ImageTooLargeError, Image.DecompressionBombError) as exc:
                 raise HTTPException(status_code=413, detail=str(exc)) from exc
+            except BrokenProcessPool as exc:
+                raise HTTPException(
+                    status_code=500, detail="Preprocessor worker pool failed"
+                ) from exc
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="Invalid image in batch") from exc
             finally:

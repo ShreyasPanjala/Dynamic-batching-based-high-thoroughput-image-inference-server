@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -72,6 +73,25 @@ def _gpu_info_str() -> str:
         ).strip()
     except Exception:
         return "none"
+
+
+def _kill_process_tree(proc: subprocess.Popen[bytes], timeout: float = 10.0) -> None:
+    """Terminate a subprocess and all recursive children (e.g., ProcessPoolExecutor workers)."""
+    try:
+        parent = psutil.Process(proc.pid)
+        children = parent.children(recursive=True)
+    except psutil.NoSuchProcess:
+        return
+    for child in children:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            child.terminate()
+    with contextlib.suppress(psutil.NoSuchProcess):
+        parent.terminate()
+    _, alive = psutil.wait_procs(children + [parent], timeout=timeout)
+    for p in alive:
+        with contextlib.suppress(psutil.NoSuchProcess):
+            p.kill()
+    psutil.wait_procs(alive, timeout=3.0)
 
 
 def _sample_cpu_loop(stop_event: threading.Event, out: list[float]) -> None:
@@ -651,14 +671,22 @@ def run_matrix(
                         f"cpu={meta['cpu_util_mean_pct']}%",
                         flush=True,
                     )
+                    if int(meta.get("planned_requests", 0)) > 0 and (
+                        int(meta.get("other_failures", 0)) / int(meta["planned_requests"]) > 0.5
+                    ):
+                        meta["invalid_for_comparison"] = True
+                        (run_dir / "experiment_summaries.json").write_text(
+                            json.dumps(all_summaries, indent=2), encoding="utf-8"
+                        )
+                        raise RuntimeError(
+                            f"Aborting: {label} rate={rate} r={rep} suffered "
+                            f"{meta['other_failures']}/{meta['planned_requests']} non-SLO failures "
+                            f"(likely server/worker pool crash)."
+                        )
                     if cooldown_sec > 0:
                         time.sleep(cooldown_sec)
             finally:
-                srv.terminate()
-                try:
-                    srv.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    srv.kill()
+                _kill_process_tree(srv, timeout=10.0)
             if cooldown_sec > 0:
                 time.sleep(cooldown_sec)
 
