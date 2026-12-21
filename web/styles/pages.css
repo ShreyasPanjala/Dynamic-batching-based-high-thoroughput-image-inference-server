@@ -982,7 +982,9 @@ table.monograph-table td.strong {
  * ----------------------------------------------------------- */
 .hero-aperture {
   position: relative;
-  min-height: clamp(540px, calc(100vh - var(--nav-height)), 820px);
+  height: calc(100svh - var(--nav-height));
+  min-height: 500px;
+  max-height: 920px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1044,14 +1046,14 @@ table.monograph-table td.strong {
 
 .hero-reticle--top {
   position: absolute;
-  top: 2rem;
+  top: clamp(1.1rem, 2.8vh, 2rem);
   left: 0;
   right: 0;
 }
 
 .hero-reticle--bottom {
   position: absolute;
-  bottom: 1.75rem;
+  bottom: clamp(1.1rem, 2.8vh, 1.75rem);
   left: 0;
   right: 0;
 }
@@ -1059,7 +1061,7 @@ table.monograph-table td.strong {
 .hero-aperture__content {
   position: relative;
   z-index: 2;
-  padding-block: 5rem 5.5rem;
+  padding-block: clamp(3rem, 6vh, 4.5rem);
   pointer-events: none;
 }
 
@@ -1067,17 +1069,17 @@ table.monograph-table td.strong {
   font-size: 0.72rem;
   letter-spacing: 0.14em;
   color: var(--accent-sage);
-  margin-bottom: 1.2rem;
+  margin-bottom: 1.05rem;
 }
 
 .hero-aperture__title {
   font-family: var(--font-display);
-  font-size: clamp(3.1rem, 8.2vw, 7.1rem);
+  font-size: clamp(2.85rem, 6.6vw, 6.2rem);
   font-weight: 600;
-  line-height: 0.94;
+  line-height: 0.96;
   letter-spacing: -0.045em;
   color: var(--ink-primary);
-  max-width: 11ch;
+  max-width: 14ch;
   text-shadow: 0 8px 40px rgba(6, 9, 7, 0.75);
 }
 
@@ -1210,7 +1212,7 @@ table.monograph-table td.strong {
 /* Raw CLI / curl strip */
 .curl-strip {
   display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
   gap: 2rem;
   align-items: center;
   padding-block: 1.5rem;
@@ -1233,15 +1235,20 @@ table.monograph-table td.strong {
   gap: 1rem;
   background: var(--bg-paper);
   border: 1px solid var(--border-strong);
-  padding: 0.85rem 1rem;
+  padding: 0.9rem 1.05rem;
+  overflow: hidden;
 }
 
 .curl-strip__cmd code {
   font-family: var(--font-mono);
   font-size: 0.78rem;
+  line-height: 1.6;
   color: var(--accent-sage);
-  overflow-x: auto;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
 }
 
 /* Route tiles (zero card-box clutter, clean architectural columns) */

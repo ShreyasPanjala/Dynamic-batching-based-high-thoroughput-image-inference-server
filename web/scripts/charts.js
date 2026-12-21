@@ -61,18 +61,18 @@ export function renderThroughputScatter(container, workload, policyMeta) {
   const ph = H - pad.top - pad.bottom;
 
   const maxP95 = Math.max(...workload.rows.map((r) => r.p95_ms));
-  const maxRps = Math.max(...workload.rows.map((r) => r.rps));
-  const xMax = Math.ceil((maxP95 * 1.14) / 100) * 100;
-  const yMax = Math.ceil((maxRps * 1.24) / 5) * 5;
+  const maxY = Math.max(...workload.rows.map((r) => r.goodput ?? r.rps));
+  const xMax = Math.ceil((maxP95 * 1.16) / 50) * 50;
+  const yMax = Math.ceil((maxY * 1.25) / 5) * 5;
 
   const xScale = (v) => pad.left + (v / xMax) * pw;
   const yScale = (v) => pad.top + ph - (v / yMax) * ph;
 
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "svg-chart", role: "img", "aria-label": `${workload.label} throughput vs pooled p95 latency` });
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "svg-chart", role: "img", "aria-label": `${workload.label} goodput vs pooled p95 latency` });
 
-  // Subtle preferred corner wash (high throughput, low latency)
+  // Subtle preferred corner wash (high goodput, low latency)
   svg.appendChild(el("rect", { x: pad.left, y: pad.top, width: pw * 0.34, height: ph * 0.38, fill: "rgba(74, 222, 128, 0.06)" }));
-  svg.appendChild(el("text", { x: pad.left + 10, y: pad.top + 16, "font-size": 9.5, fill: "#4ADE80" }, "PREFERRED · HIGH RPS, LOW p95"));
+  svg.appendChild(el("text", { x: pad.left + 10, y: pad.top + 16, "font-size": 9.5, fill: "#4ADE80" }, "PREFERRED · HIGH GOODPUT, LOW p95"));
 
   // Gridlines
   const ySteps = 4;
@@ -93,30 +93,37 @@ export function renderThroughputScatter(container, workload, policyMeta) {
 
   svg.appendChild(el("text", { x: W / 2, y: H - 6, "font-size": 10.5, "text-anchor": "middle" }, "Pooled p95 client latency (ms) — lower is better"));
   svg.appendChild(
-    el("text", { x: 16, y: pad.top + ph / 2, "font-size": 10.5, "text-anchor": "middle", transform: `rotate(-90 16 ${pad.top + ph / 2})` }, "Throughput (RPS) — higher is better")
+    el("text", { x: 16, y: pad.top + ph / 2, "font-size": 10.5, "text-anchor": "middle", transform: `rotate(-90 16 ${pad.top + ph / 2})` }, "Goodput ≤80 ms (RPS) — higher is better")
   );
 
-  // Per-point label placement overrides to avoid collisions in clustered regions
+  // Per-point label placement overrides to avoid collisions
   const labelOffsets = {
-    poisson_140: {
-      adaptive: { side: "left", dx: 0, dy: -16 },
-      ort_fixed: { side: "left", dx: 0, dy: 42 },
-      fixed: { side: "right", dx: 0, dy: -8 },
-      none: { side: "left", dx: 0, dy: 0 },
+    poisson_30: {
+      fixed: { side: "right", dx: 0, dy: -16 },
+      goodput_v1: { side: "right", dx: 0, dy: 28 },
+      goodput_v2: { side: "right", dx: 0, dy: 0 },
+      adaptive: { side: "left", dx: 0, dy: 0 },
     },
-    closed_16: {
-      fixed: { side: "right", dx: 0, dy: -12 },
-      adaptive: { side: "left", dx: 0, dy: 14 },
-      slo_aware: { side: "left", dx: 0, dy: 0 },
-      none: { side: "left", dx: 0, dy: 0 },
+    poisson_60: {
+      adaptive: { side: "left", dx: 0, dy: -16 },
+      fixed: { side: "right", dx: 0, dy: 14 },
+      goodput_v1: { side: "left", dx: 0, dy: 0 },
+      goodput_v2: { side: "right", dx: 0, dy: 0 },
+    },
+    poisson_100: {
+      adaptive: { side: "left", dx: 0, dy: -12 },
+      fixed: { side: "left", dx: 0, dy: 14 },
+      goodput_v1: { side: "right", dx: 0, dy: -10 },
+      goodput_v2: { side: "left", dx: 0, dy: -6 },
     },
   };
 
   // Points
   workload.rows.forEach((row) => {
     const meta = policyMeta[row.policy];
+    const yVal = row.goodput ?? row.rps;
     const cx = xScale(row.p95_ms);
-    const cy = yScale(row.rps);
+    const cy = yScale(yVal);
     const r = Math.max(6.5, Math.min(14, 5 + Math.sqrt(row.avg_batch) * 2.1));
 
     const g = el("g", { style: "cursor: pointer;" });
@@ -145,7 +152,7 @@ export function renderThroughputScatter(container, workload, policyMeta) {
     }
 
     g.appendChild(el("text", { x: labelX, y: labelY - 2, "font-size": 11, fill: "#E6F0EA", "text-anchor": labelAnchor }, meta.label));
-    g.appendChild(el("text", { x: labelX, y: labelY + 12, "font-size": 9.5, fill: "#7C9285", "text-anchor": labelAnchor }, `${row.rps.toFixed(1)} RPS · b=${row.avg_batch.toFixed(1)}`));
+    g.appendChild(el("text", { x: labelX, y: labelY + 12, "font-size": 9.5, fill: "#7C9285", "text-anchor": labelAnchor }, `${yVal.toFixed(1)} gp · b=${row.avg_batch.toFixed(1)}`));
 
     g.addEventListener("mouseenter", () => {
       const rect = svg.getBoundingClientRect();
@@ -156,7 +163,7 @@ export function renderThroughputScatter(container, workload, policyMeta) {
         tip,
         px,
         py,
-        `<strong>${meta.label}</strong> (${row.configNote})<br>Throughput: ${row.rps.toFixed(2)} RPS<br>p50 / p95: ${row.p50_ms.toFixed(1)} / ${row.p95_ms.toFixed(1)} ms<br>Avg batch: ${row.avg_batch.toFixed(2)} · Shed: ${row.shed_pct.toFixed(1)}%`
+        `<strong>${meta.label}</strong> (${row.configNote})<br>Goodput ≤80ms: ${yVal.toFixed(2)} ± ${(row.goodput_ci ?? 0).toFixed(2)} RPS<br>Throughput: ${row.rps.toFixed(2)} RPS · DC: ${(row.dc ?? 0).toFixed(1)}%<br>Pooled p95: ${row.p95_ms.toFixed(1)} ms · SM: ${row.sm_mhz} MHz<br>Avg batch: ${row.avg_batch.toFixed(2)} · Shed: ${row.shed_pct.toFixed(1)}%`
       );
     });
     g.addEventListener("mouseleave", () => tip.classList.remove("is-visible"));

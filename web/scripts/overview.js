@@ -13,8 +13,8 @@ if (aperture) {
     onClusterChange: (b) => {
       if (!readout) return;
       const padded = String(b).padStart(2, "0");
-      const estMs = (13.1666 + 0.2645 * b).toFixed(1);
-      readout.textContent = `MAGNETIC BATCH · B=${padded} · EST ${estMs} ms`;
+      const estMs = (25.4096 + 0.01 * b).toFixed(1);
+      readout.textContent = `BATCH ${padded} · ${estMs} ms`;
     },
   }).then((ctrl) => {
     heroCtrl = ctrl;

@@ -48,8 +48,8 @@
           <h1>Measured on <em>silicon.</em></h1>
         </div>
         <div class="page-header__meta">
-          <span><strong>RTX 4060 Laptop GPU</strong> · 8,188 MiB VRAM</span>
-          <span>PyTorch 2.11+cu128 · ORT GPU 1.21.1 · Windows 11</span>
+          <span><strong>RTX 4060 Laptop GPU</strong> · 8,188 MiB VRAM · Driver 621.40</span>
+          <span>Held-out 36-run COCO val2017 (n=3, seed_base=900) · PyTorch 2.11+cu128</span>
         </div>
       </div>
     </section>
@@ -58,16 +58,15 @@
       <div class="container">
         <div class="bench-toolbar">
           <div class="segmented" id="workload-seg" role="group" aria-label="Benchmark workload">
-            <button type="button" class="segmented__btn" data-workload="closed_16" aria-pressed="false">Closed c=16</button>
-            <button type="button" class="segmented__btn" data-workload="poisson_60" aria-pressed="false">Poisson 60 req/s</button>
-            <button type="button" class="segmented__btn is-active" data-workload="poisson_140" aria-pressed="true">Poisson 140 req/s</button>
+            <button type="button" class="segmented__btn" data-workload="poisson_30" aria-pressed="false">Poisson 30 req/s</button>
+            <button type="button" class="segmented__btn is-active" data-workload="poisson_60" aria-pressed="true">Poisson 60 req/s</button>
+            <button type="button" class="segmented__btn" data-workload="poisson_100" aria-pressed="false">Poisson 100 req/s</button>
           </div>
           <div class="legend-inline">
-            <span class="legend-inline__item"><span class="swatch swatch--none"></span>none</span>
-            <span class="legend-inline__item"><span class="swatch swatch--fixed"></span>fixed</span>
             <span class="legend-inline__item"><span class="swatch swatch--adaptive"></span>adaptive</span>
-            <span class="legend-inline__item"><span class="swatch swatch--slo"></span>slo_aware</span>
-            <span class="legend-inline__item"><span class="swatch swatch--ort"></span>ort_fixed</span>
+            <span class="legend-inline__item"><span class="swatch swatch--fixed"></span>fixed</span>
+            <span class="legend-inline__item"><span class="swatch swatch--slo"></span>goodput_v1</span>
+            <span class="legend-inline__item"><span class="swatch swatch--ort"></span>goodput_v2</span>
           </div>
         </div>
 
@@ -76,8 +75,8 @@
         <div class="plate">
           <div class="plate__body" id="scatter-chart"></div>
           <div class="plate__foot">
-            <span>Circle area scales with observed average batch size · Hover any point for exact metrics</span>
-            <span>Source: README.md / run_suite.py --quick</span>
+            <span>Y-axis plots Goodput ≤80 ms (RPS) · Circle area scales with observed average batch size · Hover any point</span>
+            <span>Source: docs/FINAL_RESEARCH_REPORT.md (held-out n=3)</span>
           </div>
         </div>
 
@@ -85,16 +84,25 @@
           <table class="monograph-table">
             <thead>
               <tr>
-                <th>Policy / Baseline</th>
+                <th>Policy</th>
+                <th class="num">Goodput ≤80 ms (±95% CI)</th>
                 <th class="num">Throughput (RPS)</th>
+                <th class="num">DC (All)</th>
                 <th class="num">Shed Rate</th>
-                <th class="num">Pooled p50 (ms)</th>
                 <th class="num">Pooled p95 (ms)</th>
                 <th class="num">Avg Batch</th>
+                <th class="num">SM MHz</th>
               </tr>
             </thead>
             <tbody id="workload-tbody"></tbody>
           </table>
+        </div>
+
+        <div style="margin-top:2.25rem;padding:1.25rem 1.35rem;background:var(--bg-surface);border-left:2px solid var(--accent-brass);">
+          <span class="mono caption" style="color:var(--accent-brass);">HONEST NEGATIVE FINDING · GOODPUT_AWARE</span>
+          <p class="prose" style="margin-top:0.45rem;font-size:0.9rem;">
+            <code class="inline">adaptive</code> and <code class="inline">fixed</code> achieved <strong>3.8×–4.5× higher goodput</strong> than <code class="inline">goodput_v1</code> and <code class="inline">goodput_v2</code> at 60–100 req/s. Calibrating <code class="inline">response_overhead_ms</code> to 6.7 ms pushed <code class="inline">goodput_v2</code> to shed <strong>64.2%–96.9%</strong> of requests before batches could form (<code class="inline">bs = 1.00–1.02</code>), coinciding with SM clock drops to 210–420 MHz. Because clocks were not locked in a controlled ablation, clock starvation is an evidence-supported explanation rather than proven causation.
+          </p>
         </div>
       </div>
     </section>
@@ -123,13 +131,57 @@
       </div>
     </section>
 
+    <section class="section section--bordered-top" data-reveal>
+      <div class="container">
+        <div style="margin-bottom:1.5rem;">
+          <span class="eyebrow">Interleaved Paired Runtime Parity (2,640 MHz)</span>
+          <h2 class="serif" style="font-size:var(--text-xl);margin-top:0.5rem;">PyTorch FP32 vs. ONNX Runtime CUDA EP</h2>
+          <p class="prose" style="margin-top:0.45rem;font-size:0.92rem;">
+            Measured inside a single interleaved loop (<code class="inline">IMAGENET1K_V2</code>, FP32 NCHW, all 8/8 rows at 2,640 MHz). Numerical parity at <code class="inline">bs=4</code>: max logit diff <code class="inline">0.003372</code>, mean <code class="inline">0.000489</code>, <strong>Top-1 agreement = 1.0000</strong>.
+          </p>
+        </div>
+
+        <div class="data-table-wrap">
+          <table class="monograph-table">
+            <thead>
+              <tr>
+                <th>Batch Size</th>
+                <th class="num">PyTorch Compute (ms)</th>
+                <th class="num">ORT Compute (ms)</th>
+                <th class="num">PyTorch Full Batch (ms)</th>
+                <th class="num">ORT Full Batch (ms)</th>
+              </tr>
+            </thead>
+            <tbody id="parity-tbody"></tbody>
+          </table>
+        </div>
+
+        <div style="margin-top:2.75rem;">
+          <span class="eyebrow">Evaluation Datasets &amp; Integrity Scope</span>
+          <div class="data-table-wrap" style="margin-top:0.85rem;">
+            <table class="monograph-table">
+              <thead>
+                <tr>
+                  <th>Dataset</th>
+                  <th>Size</th>
+                  <th>Role</th>
+                  <th>Verified Scope</th>
+                </tr>
+              </thead>
+              <tbody id="datasets-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" data-reveal>
       <div class="container">
         <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:1.25rem;flex-wrap:wrap;margin-bottom:1.75rem;">
           <div>
             <span class="eyebrow">Diagnostic Plates</span>
             <h2 class="serif" style="font-size:var(--text-xl);margin-top:0.55rem;">Five original figures</h2>
-            <p class="prose" style="margin-top:0.45rem;font-size:0.92rem;">Click any plate generated by <code class="inline">benchmarks/analyze.py</code> to inspect at full scale (throughput vs. p95 is rendered interactively above).</p>
+            <p class="prose" style="margin-top:0.45rem;font-size:0.92rem;">Freshly synced from <code class="inline">docs/assets/*.png</code> generated by the held-out comparison. Click any plate to inspect full-scale.</p>
           </div>
           <div class="segmented" id="plate-mode-seg" role="group" aria-label="Figure color mode">
             <button type="button" class="segmented__btn is-active" data-plate-mode="dark" aria-pressed="true">Dark Lab</button>
@@ -140,9 +192,9 @@
         <div class="figure-grid is-dark-lab" id="figure-grid"></div>
 
         <div style="margin-top:3rem;padding-top:1.75rem;border-top:1px solid var(--border-subtle);">
-          <span class="eyebrow">Threats to Validity</span>
+          <span class="eyebrow">Threats to Validity &amp; Pending Work</span>
           <p class="prose" style="margin-top:0.75rem;font-size:0.9rem;">
-            Quick-suite rows reflect a single repeat recorded while the laptop GPU operated in a ~4.6–5.8 W low-power SM clock state (210–870 MHz), inflating end-to-end latency compared to sustained-boost profiling (1,890 MHz). The local baseline uses <code class="inline">onnxruntime-gpu</code> FP32 inside a matching FastAPI batcher because Docker and NVIDIA Container Toolkit were not installed on the Windows test host; Triton <code class="inline">config.pbtxt</code> specs are provided for Linux/WSL2 verification.
+            Earlier Phase 8 smoke numbers and the prior sequential ORT comparison are withdrawn and excluded from this page. Held-out results run on a single laptop GPU without locked clocks (210–2,640 MHz dynamic governor) and with potential desktop CPU contention. The full 75-run matrix (<code class="inline">results/exp_full_matrix_frozen/</code>) remains incomplete, NVIDIA Triton benchmarking is unverified (Docker CLI absent), remote CI is unverified, and ImageNet-V2 accuracy currently covers a 500-image <code class="inline">resnet18</code> subset (59.0% Top-1, 82.2% Top-5, FP32/FP16 agreement 1.0000).
           </p>
         </div>
       </div>
@@ -168,7 +220,7 @@
     <div class="container site-footer__inner">
       <div>
         <div class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></div>
-        <p class="caption" style="margin:0.45rem 0 0;">All numbers verified directly from README.md and configs/profiles/*.json.</p>
+        <p class="caption" style="margin:0.45rem 0 0;">All numbers verified directly from docs/FINAL_RESEARCH_REPORT.md and configs/profiles/*.json.</p>
       </div>
       <div class="site-footer__links">
         <a href="index.html">Overview</a>

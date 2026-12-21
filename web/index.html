@@ -57,28 +57,28 @@
       <span class="crosshair crosshair--br" aria-hidden="true">+</span>
 
       <div class="hero-reticle hero-reticle--top container">
-        <span>RTX 4060 · RESNET-50 FP16</span>
-        <span id="hero-live-readout">MOVE CURSOR TO BATCH · B=01 · EST 13.4 ms</span>
+        <span>FASTAPI · PYTORCH 2.11 · CUDA 12.8</span>
+        <span id="hero-live-readout">BATCH 01 · 25.4 ms</span>
       </div>
 
       <div class="container hero-aperture__content">
-        <div class="hero-aperture__eyebrow mono">DYNAMIC BATCHING INFERENCE ENGINE</div>
+        <div class="hero-aperture__eyebrow mono">DBSERVE · GPU INFERENCE</div>
         <h1 class="hero-aperture__title">
-          Pack the chaos.<br />
-          <span>Run once.</span>
+          Sixteen images.<br />
+          <span>One pass.</span>
         </h1>
         <p class="hero-aperture__sub">
-          Move your cursor across the field to pull loose requests into a synchronized GPU batch. Built with async FastAPI, <code class="inline">uint8</code> IPC, and four pluggable schedulers.
+          An async image inference server with admission control, <code class="inline">uint8</code> IPC, and five schedulers (<code class="inline">none</code>, <code class="inline">fixed</code>, <code class="inline">adaptive</code>, <code class="inline">slo_aware</code>, <code class="inline">goodput_aware</code>).
         </p>
         <div class="hero-aperture__actions">
-          <a href="architecture.html" class="btn btn--primary">Enter 3D Pipeline</a>
-          <a href="benchmarks.html" class="text-link">Measured Proof <span>→</span></a>
+          <a href="architecture.html" class="btn btn--primary">Inspect 3D Pipeline</a>
+          <a href="benchmarks.html" class="text-link">View Benchmarks <span>→</span></a>
         </div>
       </div>
 
       <div class="hero-reticle hero-reticle--bottom container">
-        <span>MODEL · <code class="inline" style="background:transparent;border:0;padding:0;color:var(--accent-sage);">gpu_ms(b) ≈ 13.17 + 0.265·b</code></span>
-        <span>OPEN-LOOP GAIN · <strong style="color:var(--accent-sage);">4.36×</strong></span>
+        <span>RESNET-50 FP16 FIT · <code class="inline" style="background:transparent;border:0;padding:0;color:var(--accent-sage);">25.41 + 0.010·b ms</code></span>
+        <span>GOODPUT @ 60 RPS · <strong style="color:var(--accent-sage);">45.32 req/s</strong></span>
       </div>
     </section>
 
@@ -87,7 +87,7 @@
       <div class="container">
         <div class="proof-band__head">
           <span class="mono caption" style="color:var(--accent-sage);">WHY DYNAMIC BATCHING WORKS · MEASURED CUDA EVENTS</span>
-          <span class="mono caption">configs/profiles/resnet50.json</span>
+          <span class="mono caption">configs/profiles/resnet50.json (unclamped laptop GPU)</span>
         </div>
 
         <div class="proof-compare">
@@ -100,8 +100,8 @@
               <div class="proof-row__bar proof-row__bar--single" style="width:100%;"></div>
             </div>
             <div class="proof-row__stat">
-              <strong>15.28 ms</strong>
-              <span>65.5 img/s</span>
+              <strong>24.34 ms</strong>
+              <span>41.1 img/s</span>
             </div>
           </div>
 
@@ -111,17 +111,17 @@
               <span class="proof-row__name">16 images</span>
             </div>
             <div class="proof-row__track">
-              <div class="proof-row__bar proof-row__bar--batch" style="width:95.7%;"></div>
+              <div class="proof-row__bar proof-row__bar--batch" style="width:96.1%;"></div>
             </div>
             <div class="proof-row__stat">
-              <strong style="color:var(--accent-sage);">14.62 ms</strong>
-              <span style="color:var(--accent-sage);">1,094.5 img/s</span>
+              <strong style="color:var(--accent-sage);">23.38 ms</strong>
+              <span style="color:var(--accent-sage);">684.3 img/s</span>
             </div>
           </div>
         </div>
 
         <p class="proof-band__thesis">
-          Same silicon. Same wall-clock time. <span>16.7× more images per forward pass.</span>
+          Same silicon. Same kernel time. <span>16.6× more images per forward pass.</span>
         </p>
       </div>
     </section>
@@ -155,7 +155,7 @@
           <a class="route-tile" href="benchmarks.html">
             <span class="route-tile__idx">03</span>
             <span class="route-tile__title">Benchmarks</span>
-            <span class="route-tile__desc">4.36× open-loop sweep, ONNX Runtime baseline, kernel curves, and dark-lab figures.</span>
+            <span class="route-tile__desc">Held-out 36-run COCO val2017 comparison, paired ORT parity, kernel curves, and dark-lab figures.</span>
             <span class="route-tile__go">Inspect →</span>
           </a>
           <a class="route-tile" href="playground.html">

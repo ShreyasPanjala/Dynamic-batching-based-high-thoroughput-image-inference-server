@@ -270,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if await request.is_disconnected():
                         break
                     s: Scheduler = application.state.scheduler
+                    adm: AdmissionController | None = getattr(application.state, "admission", None)
                     payload: dict[str, Any] = {
                         "mode": s.mode,
                         "model_name": getattr(s.model, "model_name", cfg.model_name),
@@ -280,8 +281,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "batch_histogram": s.batch_hist,
                         "queued": s.queue.qsize(),
                         "shed_total": s.shed_total,
+                        "rejected_total": adm.rejected_total if adm is not None else 0,
                         "timeout_total": s.timeout_total,
                         "cancelled_total": s.cancelled_total,
+                        "deadline_met_total": s.deadline_met_total,
+                        "deadline_missed_total": s.deadline_missed_total,
+                        "inflight": adm.inflight if adm is not None else 0,
                         "ewma_arrival_rps": round(s.ewma_arrival_rps, 2),
                         "ewma_gpu_ms": round(s.ewma_gpu_ms, 3),
                         "ts_ms": round(time.time() * 1000.0, 1),
