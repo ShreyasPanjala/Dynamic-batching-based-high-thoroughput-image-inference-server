@@ -197,7 +197,8 @@ export function renderKernelProfileChart(container, profile) {
   const xScale = (b) => pad.left + ((b - 1) / (maxB - 1)) * pw;
   const yScale = (ms) => pad.top + ph - (ms / yMax) * ph;
 
-  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "svg-chart", role: "img", "aria-label": `${profile.name} GPU kernel latency profile` });
+  const displayName = profile.name ?? profile.model_name ?? "model";
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "svg-chart", role: "img", "aria-label": `${displayName} GPU kernel latency profile` });
 
   // Horizontal hairlines
   const steps = 4;
@@ -257,7 +258,7 @@ export function renderKernelProfileChart(container, profile) {
         tip,
         (cx / W) * rect.width,
         (cy / H) * rect.height,
-        `<strong>${profile.name} · bs=${m.batch_size}</strong><br>Measured: ${m.mean_gpu_ms.toFixed(2)} ± ${m.std_gpu_ms.toFixed(2)} ms<br>Linear fit: ${pred.toFixed(2)} ms (err ${residual >= 0 ? "+" : ""}${residual.toFixed(2)} ms)<br>Throughput: ${m.gpu_throughput_sps.toFixed(1)} img/s`
+        `<strong>${displayName} · bs=${m.batch_size}</strong><br>Measured: ${m.mean_gpu_ms.toFixed(2)} ± ${m.std_gpu_ms.toFixed(2)} ms<br>Linear fit: ${pred.toFixed(2)} ms (err ${residual >= 0 ? "+" : ""}${residual.toFixed(2)} ms)<br>Throughput: ${m.gpu_throughput_sps.toFixed(1)} img/s`
       );
     });
     g.addEventListener("mouseleave", () => tip.classList.remove("is-visible"));

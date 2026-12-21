@@ -238,6 +238,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         active_cfg: Settings = getattr(application.state, "settings", cfg)
         return active_cfg.model_dump()
 
+    @application.get("/api/profiles")
+    async def get_profiles() -> dict[str, Any]:
+        """Return measured GPU latency profiles directly from configs/profiles/*.json."""
+        profiles_dir = Path(__file__).resolve().parents[2] / "configs" / "profiles"
+        result: dict[str, Any] = {}
+        if profiles_dir.is_dir():
+            for path in sorted(profiles_dir.glob("*.json")):
+                try:
+                    data: Any = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        result[path.stem] = data
+                except (OSError, json.JSONDecodeError):
+                    continue
+        return result
+
     @application.get("/stats", response_model=StatsResponse)
     async def stats() -> StatsResponse:
         s: Scheduler = application.state.scheduler

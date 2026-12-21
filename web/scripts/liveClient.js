@@ -26,6 +26,26 @@ export function setApiBase(url) {
   return clean;
 }
 
+/**
+ * Fetch real measured GPU profiles directly from GET /api/profiles when backend is running.
+ * Returns null gracefully if the backend is offline or unreachable.
+ */
+export async function fetchBackendProfiles(baseUrl = getDefaultApiBase(), timeoutMs = 1200) {
+  const clean = baseUrl.replace(/\/+$/, "");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${clean}/api/profiles`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data && typeof data === "object" && Object.keys(data).length > 0 ? data : null;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
 export class LiveBackendClient {
   constructor(initialBase = getDefaultApiBase()) {
     this.baseUrl = initialBase.replace(/\/+$/, "");

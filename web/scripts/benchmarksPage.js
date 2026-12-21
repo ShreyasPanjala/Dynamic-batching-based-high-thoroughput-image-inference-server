@@ -7,10 +7,12 @@ import {
   RUNTIME_PARITY_ROWS,
 } from "../data/projectData.js";
 import { renderKernelProfileChart, renderThroughputScatter } from "./charts.js";
+import { fetchBackendProfiles, getDefaultApiBase } from "./liveClient.js";
 import { initShell, swapContent } from "./shell.js";
 
 initShell();
 
+let profilesStore = { ...MODEL_PROFILES };
 let activeWorkload = "poisson_60";
 let activeModel = "resnet50";
 
@@ -86,7 +88,7 @@ function renderParityAndDatasets() {
 }
 
 function renderProfile(animate = false) {
-  const prof = MODEL_PROFILES[activeModel];
+  const prof = profilesStore[activeModel];
   const chartHost = document.getElementById("profile-chart");
   const metaEl = document.getElementById("profile-meta");
   if (!prof) return;
@@ -95,7 +97,7 @@ function renderProfile(animate = false) {
     if (metaEl) {
       const b1 = prof.measurements[0];
       const b16 = prof.measurements.find((m) => m.batch_size === 16);
-      metaEl.textContent = `${prof.name} (${prof.precision}) · Median SM: ${prof.sm_clock_mhz_median} MHz · Mean Power: ${prof.power_draw_w_mean} W · bs=1 (${b1.gpu_throughput_sps} img/s) → bs=16 (${b16.gpu_throughput_sps} img/s)`;
+      metaEl.textContent = `${prof.model_name} (${prof.precision}) · Median SM: ${prof.sm_clock_mhz_median} MHz · Mean Power: ${prof.power_draw_w_mean} W · bs=1 (${b1.gpu_throughput_sps} img/s) → bs=16 (${b16.gpu_throughput_sps} img/s)`;
     }
   };
   if (animate && chartHost) {
@@ -183,3 +185,12 @@ document.getElementById("plate-mode-seg")?.addEventListener("click", (e) => {
 renderWorkload();
 renderProfile();
 renderParityAndDatasets();
+
+// Upgrade profile curves seamlessly with real JSON from GET /api/profiles if backend is running
+fetchBackendProfiles(getDefaultApiBase()).then((liveProfiles) => {
+  if (!liveProfiles) return;
+  profilesStore = { ...profilesStore, ...liveProfiles };
+  const tag = document.getElementById("profile-source-tag");
+  if (tag) tag.textContent = "Source: live GET /api/profiles";
+  renderProfile(false);
+});

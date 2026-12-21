@@ -15,7 +15,7 @@
 <body>
   <header class="site-header">
     <div class="container site-header__inner">
-      <a href="index.html" class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span><span class="brand__sub">v0.2 · DLAC</span></a>
+      <a href="index.html" class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-link" href="index.html">Overview</a>
         <a class="nav-link" href="architecture.html">Architecture</a>
@@ -132,8 +132,8 @@
               <div class="ledger__value" id="rt-batches">0</div>
             </div>
             <div class="ledger__cell">
-              <div class="ledger__label">Queue Depth</div>
-              <div class="ledger__value" id="rt-queued">0</div>
+              <div class="ledger__label">Inflight / Queue</div>
+              <div class="ledger__value" id="rt-queued">0 / 0</div>
             </div>
             <div class="ledger__cell">
               <div class="ledger__label">Arrival EWMA</div>
@@ -144,7 +144,7 @@
               <div class="ledger__value" id="rt-gpu">0.00 ms</div>
             </div>
             <div class="ledger__cell">
-              <div class="ledger__label">Shed + Timeout + Rej</div>
+              <div class="ledger__label">Shed / TO / Rej</div>
               <div class="ledger__value" id="rt-shed">0</div>
             </div>
           </div>

@@ -84,7 +84,8 @@ live.subscribe(({ connected, transport, data }) => {
     }
     animateNumber(document.getElementById("rt-processed"), data.processed ?? 0, { decimals: 0 });
     animateNumber(document.getElementById("rt-batches"), data.batches ?? 0, { decimals: 0 });
-    animateNumber(document.getElementById("rt-queued"), data.queued ?? 0, { decimals: 0 });
+    const qEl = document.getElementById("rt-queued");
+    if (qEl) qEl.textContent = `${data.inflight ?? 0} / ${data.queued ?? 0}`;
     animateNumber(document.getElementById("rt-arrival"), data.ewma_arrival_rps ?? 0, { decimals: 1, suffix: " rps" });
     animateNumber(document.getElementById("rt-gpu"), data.ewma_gpu_ms ?? 0, { decimals: 2, suffix: " ms" });
     animateNumber(
