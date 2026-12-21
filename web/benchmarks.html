@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Benchmarks — dbserve</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/base.css" />
+  <link rel="stylesheet" href="styles/layout.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container site-header__inner">
+      <a href="index.html" class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span><span class="brand__sub">v0.2 · DLAC</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link" href="index.html">Overview</a>
+        <a class="nav-link" href="architecture.html">Architecture</a>
+        <a class="nav-link" href="benchmarks.html" aria-current="page">Benchmarks</a>
+        <a class="nav-link" href="playground.html">Studio</a>
+      </nav>
+      <button type="button" class="nav-toggle" data-nav-open aria-expanded="false" aria-label="Open menu">Menu</button>
+    </div>
+  </header>
+
+  <div class="mobile-nav" data-mobile-nav aria-hidden="true">
+    <div class="mobile-nav__head">
+      <span class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></span>
+      <button type="button" class="btn btn--sm" data-nav-close>Close</button>
+    </div>
+    <nav class="mobile-nav__list" aria-label="Mobile">
+      <a class="mobile-nav__link" href="index.html"><span>Overview</span><span>01</span></a>
+      <a class="mobile-nav__link" href="architecture.html"><span>Architecture</span><span>02</span></a>
+      <a class="mobile-nav__link" href="benchmarks.html" aria-current="page"><span>Benchmarks</span><span>03</span></a>
+      <a class="mobile-nav__link" href="playground.html"><span>Inference Studio</span><span>04</span></a>
+    </nav>
+    <p class="caption mono">Empirical RTX 4060 Laptop GPU results</p>
+  </div>
+
+  <main>
+    <section class="page-header">
+      <div class="container page-header__grid">
+        <div>
+          <span class="eyebrow">03 · Empirical Evidence</span>
+          <h1>Measured on <em>silicon.</em></h1>
+        </div>
+        <div class="page-header__meta">
+          <span><strong>RTX 4060 Laptop GPU</strong> · 8,188 MiB VRAM</span>
+          <span>PyTorch 2.11+cu128 · ORT GPU 1.21.1 · Windows 11</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" style="padding-top:2rem;">
+      <div class="container">
+        <div class="bench-toolbar">
+          <div class="segmented" id="workload-seg" role="group" aria-label="Benchmark workload">
+            <button type="button" class="segmented__btn" data-workload="closed_16" aria-pressed="false">Closed c=16</button>
+            <button type="button" class="segmented__btn" data-workload="poisson_60" aria-pressed="false">Poisson 60 req/s</button>
+            <button type="button" class="segmented__btn is-active" data-workload="poisson_140" aria-pressed="true">Poisson 140 req/s</button>
+          </div>
+          <div class="legend-inline">
+            <span class="legend-inline__item"><span class="swatch swatch--none"></span>none</span>
+            <span class="legend-inline__item"><span class="swatch swatch--fixed"></span>fixed</span>
+            <span class="legend-inline__item"><span class="swatch swatch--adaptive"></span>adaptive</span>
+            <span class="legend-inline__item"><span class="swatch swatch--slo"></span>slo_aware</span>
+            <span class="legend-inline__item"><span class="swatch swatch--ort"></span>ort_fixed</span>
+          </div>
+        </div>
+
+        <p class="prose" id="workload-note" style="margin-bottom:1.25rem;font-size:0.93rem;"></p>
+
+        <div class="plate">
+          <div class="plate__body" id="scatter-chart"></div>
+          <div class="plate__foot">
+            <span>Circle area scales with observed average batch size · Hover any point for exact metrics</span>
+            <span>Source: README.md / run_suite.py --quick</span>
+          </div>
+        </div>
+
+        <div class="data-table-wrap" style="margin-top:1.75rem;">
+          <table class="monograph-table">
+            <thead>
+              <tr>
+                <th>Policy / Baseline</th>
+                <th class="num">Throughput (RPS)</th>
+                <th class="num">Shed Rate</th>
+                <th class="num">Pooled p50 (ms)</th>
+                <th class="num">Pooled p95 (ms)</th>
+                <th class="num">Avg Batch</th>
+              </tr>
+            </thead>
+            <tbody id="workload-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--surface" data-reveal>
+      <div class="container">
+        <div class="bench-toolbar">
+          <div>
+            <span class="eyebrow">Isolated GPU Kernel Profiles</span>
+            <h2 class="serif" style="font-size:var(--text-xl);margin-top:0.5rem;">Linear latency fit (<span class="mono" style="font-size:0.8em;">a + c·b</span>)</h2>
+          </div>
+          <div class="segmented" id="profile-seg" role="group" aria-label="Model profile">
+            <button type="button" class="segmented__btn" data-model="resnet18" aria-pressed="false">resnet18</button>
+            <button type="button" class="segmented__btn is-active" data-model="resnet50" aria-pressed="true">resnet50</button>
+            <button type="button" class="segmented__btn" data-model="vit_b_16" aria-pressed="false">vit_b_16</button>
+          </div>
+        </div>
+
+        <div class="plate">
+          <div class="plate__body" id="profile-chart"></div>
+          <div class="plate__foot">
+            <span id="profile-meta"></span>
+            <span>Source: configs/profiles/*.json</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" data-reveal>
+      <div class="container">
+        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:1.25rem;flex-wrap:wrap;margin-bottom:1.75rem;">
+          <div>
+            <span class="eyebrow">Diagnostic Plates</span>
+            <h2 class="serif" style="font-size:var(--text-xl);margin-top:0.55rem;">Five original figures</h2>
+            <p class="prose" style="margin-top:0.45rem;font-size:0.92rem;">Click any plate generated by <code class="inline">benchmarks/analyze.py</code> to inspect at full scale (throughput vs. p95 is rendered interactively above).</p>
+          </div>
+          <div class="segmented" id="plate-mode-seg" role="group" aria-label="Figure color mode">
+            <button type="button" class="segmented__btn is-active" data-plate-mode="dark" aria-pressed="true">Dark Lab</button>
+            <button type="button" class="segmented__btn" data-plate-mode="raw" aria-pressed="false">Raw Print</button>
+          </div>
+        </div>
+
+        <div class="figure-grid is-dark-lab" id="figure-grid"></div>
+
+        <div style="margin-top:3rem;padding-top:1.75rem;border-top:1px solid var(--border-subtle);">
+          <span class="eyebrow">Threats to Validity</span>
+          <p class="prose" style="margin-top:0.75rem;font-size:0.9rem;">
+            Quick-suite rows reflect a single repeat recorded while the laptop GPU operated in a ~4.6–5.8 W low-power SM clock state (210–870 MHz), inflating end-to-end latency compared to sustained-boost profiling (1,890 MHz). The local baseline uses <code class="inline">onnxruntime-gpu</code> FP32 inside a matching FastAPI batcher because Docker and NVIDIA Container Toolkit were not installed on the Windows test host; Triton <code class="inline">config.pbtxt</code> specs are provided for Linux/WSL2 verification.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="lightbox" id="lightbox" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="lightbox__panel">
+      <div class="plate__head">
+        <span class="serif" style="font-size:1.15rem;" id="lightbox-title">Plate</span>
+        <button type="button" class="btn btn--sm" id="lightbox-close">Close (Esc)</button>
+      </div>
+      <div class="lightbox__img-wrap is-dark-lab" id="lightbox-wrap">
+        <img id="lightbox-img" src="" alt="" />
+      </div>
+      <div class="plate__foot">
+        <span id="lightbox-caption" style="font-family:var(--font-sans);color:var(--ink-secondary);line-height:1.5;"></span>
+      </div>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container site-footer__inner">
+      <div>
+        <div class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></div>
+        <p class="caption" style="margin:0.45rem 0 0;">All numbers verified directly from README.md and configs/profiles/*.json.</p>
+      </div>
+      <div class="site-footer__links">
+        <a href="index.html">Overview</a>
+        <a href="architecture.html">Architecture</a>
+        <a href="playground.html">Studio</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="scripts/benchmarksPage.js"></script>
+</body>
+</html>

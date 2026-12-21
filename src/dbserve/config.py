@@ -60,6 +60,7 @@ def _flatten_yaml_config(raw: dict[str, Any]) -> dict[str, Any]:
         "log_level",
         "json_logs",
         "enable_gpu_metrics",
+        "cors_origins",
     }
     for k, v in raw.items():
         if k in top_level_keys and not isinstance(v, dict):
@@ -217,6 +218,16 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     json_logs: bool = Field(default=True)
     enable_gpu_metrics: bool = Field(default=True)
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://127.0.0.1:5500",
+            "http://localhost:5500",
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+        ]
+    )
 
     @field_validator("device")
     @classmethod

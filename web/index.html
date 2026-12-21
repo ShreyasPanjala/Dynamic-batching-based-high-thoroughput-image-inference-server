@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dbserve — Dynamic Batching GPU Inference</title>
+  <meta name="description" content="Dynamic batching GPU image inference server built with FastAPI, PyTorch, and CUDA." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/base.css" />
+  <link rel="stylesheet" href="styles/layout.css" />
+  <link rel="stylesheet" href="styles/pages.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container site-header__inner">
+      <a href="index.html" class="brand">
+        <span class="brand__dot" aria-hidden="true"></span>
+        <span>dbserve</span>
+        <span class="brand__sub">v0.2 · CUDA</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link" href="index.html" aria-current="page">Overview</a>
+        <a class="nav-link" href="architecture.html">Architecture</a>
+        <a class="nav-link" href="benchmarks.html">Benchmarks</a>
+        <a class="nav-link" href="playground.html">Studio</a>
+      </nav>
+      <button type="button" class="nav-toggle" data-nav-open aria-expanded="false" aria-label="Open menu">Menu</button>
+    </div>
+  </header>
+
+  <div class="mobile-nav" data-mobile-nav aria-hidden="true">
+    <div class="mobile-nav__head">
+      <span class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></span>
+      <button type="button" class="btn btn--sm" data-nav-close>Close</button>
+    </div>
+    <nav class="mobile-nav__list" aria-label="Mobile">
+      <a class="mobile-nav__link" href="index.html" aria-current="page"><span>Overview</span><span>01</span></a>
+      <a class="mobile-nav__link" href="architecture.html"><span>Architecture</span><span>02</span></a>
+      <a class="mobile-nav__link" href="benchmarks.html"><span>Benchmarks</span><span>03</span></a>
+      <a class="mobile-nav__link" href="playground.html"><span>Inference Studio</span><span>04</span></a>
+    </nav>
+    <p class="caption mono">FastAPI · PyTorch 2.11 · CUDA 12.8 · RTX 4060</p>
+  </div>
+
+  <main>
+    <!-- Full-bleed live WebGL Magnetic Batching Aperture -->
+    <section class="hero-aperture" id="hero-aperture" aria-label="Interactive magnetic tensor batching field">
+      <div class="hero-aperture__glow" aria-hidden="true"></div>
+
+      <!-- Optical viewfinder corner crosshairs -->
+      <span class="crosshair crosshair--tl" aria-hidden="true">+</span>
+      <span class="crosshair crosshair--tr" aria-hidden="true">+</span>
+      <span class="crosshair crosshair--bl" aria-hidden="true">+</span>
+      <span class="crosshair crosshair--br" aria-hidden="true">+</span>
+
+      <div class="hero-reticle hero-reticle--top container">
+        <span>RTX 4060 · RESNET-50 FP16</span>
+        <span id="hero-live-readout">MOVE CURSOR TO BATCH · B=01 · EST 13.4 ms</span>
+      </div>
+
+      <div class="container hero-aperture__content">
+        <div class="hero-aperture__eyebrow mono">DYNAMIC BATCHING INFERENCE ENGINE</div>
+        <h1 class="hero-aperture__title">
+          Pack the chaos.<br />
+          <span>Run once.</span>
+        </h1>
+        <p class="hero-aperture__sub">
+          Move your cursor across the field to pull loose requests into a synchronized GPU batch. Built with async FastAPI, <code class="inline">uint8</code> IPC, and four pluggable schedulers.
+        </p>
+        <div class="hero-aperture__actions">
+          <a href="architecture.html" class="btn btn--primary">Enter 3D Pipeline</a>
+          <a href="benchmarks.html" class="text-link">Measured Proof <span>→</span></a>
+        </div>
+      </div>
+
+      <div class="hero-reticle hero-reticle--bottom container">
+        <span>MODEL · <code class="inline" style="background:transparent;border:0;padding:0;color:var(--accent-sage);">gpu_ms(b) ≈ 13.17 + 0.265·b</code></span>
+        <span>OPEN-LOOP GAIN · <strong style="color:var(--accent-sage);">4.36×</strong></span>
+      </div>
+    </section>
+
+    <!-- Signature Proof Band: 1 image vs 16 images (exact RTX 4060 measured kernel time) -->
+    <section class="proof-band" data-reveal>
+      <div class="container">
+        <div class="proof-band__head">
+          <span class="mono caption" style="color:var(--accent-sage);">WHY DYNAMIC BATCHING WORKS · MEASURED CUDA EVENTS</span>
+          <span class="mono caption">configs/profiles/resnet50.json</span>
+        </div>
+
+        <div class="proof-compare">
+          <div class="proof-row">
+            <div class="proof-row__label">
+              <span class="proof-row__num">01</span>
+              <span class="proof-row__name">1 image</span>
+            </div>
+            <div class="proof-row__track">
+              <div class="proof-row__bar proof-row__bar--single" style="width:100%;"></div>
+            </div>
+            <div class="proof-row__stat">
+              <strong>15.28 ms</strong>
+              <span>65.5 img/s</span>
+            </div>
+          </div>
+
+          <div class="proof-row">
+            <div class="proof-row__label">
+              <span class="proof-row__num" style="color:var(--accent-sage);">16</span>
+              <span class="proof-row__name">16 images</span>
+            </div>
+            <div class="proof-row__track">
+              <div class="proof-row__bar proof-row__bar--batch" style="width:95.7%;"></div>
+            </div>
+            <div class="proof-row__stat">
+              <strong style="color:var(--accent-sage);">14.62 ms</strong>
+              <span style="color:var(--accent-sage);">1,094.5 img/s</span>
+            </div>
+          </div>
+        </div>
+
+        <p class="proof-band__thesis">
+          Same silicon. Same wall-clock time. <span>16.7× more images per forward pass.</span>
+        </p>
+      </div>
+    </section>
+
+    <!-- Raw CLI / API quickstart strip -->
+    <section class="section" style="padding-block:3.25rem;" data-reveal>
+      <div class="container">
+        <div class="curl-strip">
+          <div class="curl-strip__meta">
+            <span class="mono caption" style="color:var(--accent-sage);">DIRECT ENDPOINT</span>
+            <h2 class="curl-strip__title">One image in. CUDA timings out.</h2>
+          </div>
+          <div class="curl-strip__cmd">
+            <code id="home-curl">curl -X POST http://127.0.0.1:8000/predict -H "X-Deadline-Ms: 80" -F "file=@synthetic.jpg"</code>
+            <button type="button" class="btn btn--sm" data-copy-target="home-curl">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Minimal architectural route strip -->
+    <section class="section" style="padding-top:0.5rem;" data-reveal>
+      <div class="container">
+        <div class="route-grid">
+          <a class="route-tile" href="architecture.html">
+            <span class="route-tile__idx">02</span>
+            <span class="route-tile__title">3D Pipeline</span>
+            <span class="route-tile__desc">Full 360° Three.js GPU architecture with live burst shockwaves and stage contracts.</span>
+            <span class="route-tile__go">Open →</span>
+          </a>
+          <a class="route-tile" href="benchmarks.html">
+            <span class="route-tile__idx">03</span>
+            <span class="route-tile__title">Benchmarks</span>
+            <span class="route-tile__desc">4.36× open-loop sweep, ONNX Runtime baseline, kernel curves, and dark-lab figures.</span>
+            <span class="route-tile__go">Inspect →</span>
+          </a>
+          <a class="route-tile" href="playground.html">
+            <span class="route-tile__idx">04</span>
+            <span class="route-tile__title">Studio</span>
+            <span class="route-tile__desc">Live HTTP request builder, deadline tuning, and real-time SSE batch telemetry.</span>
+            <span class="route-tile__go">Launch →</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container site-footer__inner">
+      <div>
+        <div class="brand"><span class="brand__dot" aria-hidden="true"></span><span>dbserve</span></div>
+        <p class="caption" style="margin:0.45rem 0 0;">Dynamic Batching GPU Image Inference Server · Team 5 · MIT License</p>
+      </div>
+      <div class="site-footer__links">
+        <a href="architecture.html">Architecture</a>
+        <a href="benchmarks.html">Benchmarks</a>
+        <a href="playground.html">Studio</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="scripts/overview.js"></script>
+</body>
+</html>
