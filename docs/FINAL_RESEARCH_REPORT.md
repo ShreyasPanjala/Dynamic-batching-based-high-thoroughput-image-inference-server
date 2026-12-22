@@ -127,8 +127,25 @@
 
 ---
 
-## 7. Honest Negative Results, Limitations & Unverified Items
+## 7. NVIDIA Triton Inference Server 24.08-py3 Benchmark (GPU Container Verified)
+*Source: `results/exp_triton_campaign/` (`nvcr.io/nvidia/tritonserver:24.08-py3`, Docker Desktop `29.10.2` Linux/WSL2 with `nvidia` runtime, `onnxruntime_onnx` EP FP32, `max_batch_size=16`, `preferred_batch_size=[4,8,16]`, `max_queue_delay=20 ms`, `seed_base=2027`, `15 s × 3 repeats`, `slo_ms = 80 ms`).*  
+*Integrity: `12/12` trials, `failures=0`, `unaccounted=0`, `client_saturated=0`, `max p95_arrival_lag_ms = 2.750 ms`. Numerical parity vs. PyTorch `IMAGENET1K_V2` FP32: `top1_agreement = 1.0`, `max_logit_abs_diff = 0.001351`, `mean_logit_abs_diff = 0.000196`.*
+
+> **Strict Protocol Fairness Disclosure:** Triton received **pre-decoded FP32 NCHW binary tensors via KServe v2 HTTP** (no server-side JPEG decode/resize, running inside Linux WSL2 container with `1130–2325 MHz` SM clocks), whereas `dbserve` received **raw JPEG uploads** and ran **server-side Pillow decode + PyTorch FP16** on native Windows (`365–975 MHz`). These numbers are contextualized system references — **not** apples-to-apples kernel-only comparisons.
+
+| Rate (rps) | All 3 Repeats: Tput / Goodput ± 95% CI | All 3 `DC_all` | All 3 Pooled p95 (ms) | Avg Batch | SM MHz / Power | Warm `r=2,3`: Goodput / `DC_all` / p50 / p95 (ms) |
+| ---: | :--- | ---: | ---: | ---: | :--- | :--- |
+| 30 | `30.36` / `21.07 ± 30.45` (`SD=12.26`) | `0.708` | `3581.1` | `2.91` | `1430 / 15.06 W` | **`28.14`** / `0.954` / `50.0` / **`78.8`** |
+| 60 | `57.40` / `51.62 ± 8.60` (`SD=3.46`) | `0.900` | **`103.7`** | `2.19` | `1130 / 12.59 W` | **`52.28`** / `0.891` / `46.1` / `112.3` |
+| 100 | `100.46` / `64.95 ± 81.50` (`SD=32.80`) | `0.648` | `3239.1` | `4.27` | `1945 / 24.89 W` | **`82.95`** / `0.830` / `44.8` / `1481.2` |
+| 140 | `139.96` / `62.63 ± 151.04` (`SD=60.80`) | `0.447` | `3386.6` | `7.54` | `2325 / 30.60 W` | **`93.91`** / `0.670` / `55.1` / `418.2` |
+
+*Honest warmup observation:* Repeat `1` exhibited multi-second (`4.2–4.4 s`) dynamic-shape ONNX Runtime/cuDNN warmup stalls at `30`, `100`, and `140 rps` (`gpu = 1153–1256 ms` at `2640 MHz`). Once cached in warm repeats `2–3`, Triton reached `82.95–93.91 req/s` goodput at `100–140 rps` (`p50 = 44.8–55.1 ms`).
+
+---
+
+## 8. Honest Negative Results, Limitations & Unverified Items
 1. **`goodput_aware` loses to `fixed`/`adaptive` under tight `80 ms` SLOs on `resnet50` FP16:** Over-conservative e2e `bs=1` shedding starved batching (`bs=1.00–1.05` vs `3–15`) and reduced goodput by `38%–75%` at `60–140 rps` (winning only on `bs=1` conditional surviving-request p95 and at `10 rps`). Ablation proved `gp_no_adapt` and `gp_gpu_only` recover **`2.2×–2.4×`** goodput at `100 rps`.
 2. **GPU clock starvation is evidence-supported, not conclusively proven causation:** No forced clock locking was performed on the laptop GPU. The hypothesis is corroborated by `vit_b_16` (`2558–2640 MHz`, where `goodput_aware` shed only `6.4%` and reached `44.02 req/s` vs `adaptive` `46.62`) and `resnet50` telemetry (`430 MHz` under `goodput_aware` @ 140 rps vs `812–928 MHz` under `adaptive`/`fixed`).
 3. **Commit split disclosure:** Trials `1–35` of `exp_full_matrix_campaign` ran on `1ae1dc7` and trials `36–75` (+ all 94 secondary trials) ran on `72c80fc` (fixing Windows child-worker teardown leak; zero normal-path scheduler/runner change).
-4. **Unverified / Blocked:** **NVIDIA Triton** container benchmark (Docker CLI absent on host); **clock-locked controlled ablation** (unsupported on laptop governor); **remote GitHub Actions CI** (unverified via API due to unauthenticated rate limit).
+4. **Unverified / Pending:** **Clock-locked controlled ablation** (unsupported on laptop governor) and **remote GitHub Actions CI** (unverified via API due to unauthenticated rate limit). *(NVIDIA Triton container benchmark is now **verified and complete** above.)*

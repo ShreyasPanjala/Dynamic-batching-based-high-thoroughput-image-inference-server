@@ -13,5 +13,5 @@
 | Windows process-leak & `BrokenProcessPool` fix | **PASS** | Committed `72c80fc` (`_kill_process_tree()` via `psutil`, `BrokenProcessPool → HTTP 500`, fail-fast abort guard). Verified `0` leaks across 94+25 subsequent trials. |
 | Matched ORT GPU parity | **PASS** | `results/runtime_parity_resnet50_fp32_paired.{json,csv}` (interleaved paired window, `2640 MHz`, `top1_agreement=1.0`, `max_logit_diff=0.003372`). |
 | MLflow & raw artifact provenance | **PASS** | `mlflow.db` (`12.8 MB`, `326` total runs across 6 experiments). All raw CSV/JSON/GPU traces preserved. |
-| NVIDIA Triton container baseline | **BLOCKED** | `docker` CLI not installed on host. Zero Triton numbers fabricated. |
+| NVIDIA Triton container baseline | **PASS (with protocol disclosure)** | `results/exp_triton_campaign/` (`nvcr.io/nvidia/tritonserver:24.08-py3`, Docker `29.10.2` NVIDIA runtime, `12/12` trials, `0` failures/unacc/csat, `top1_agree=1.0`, `max_logit_diff=0.001351`; pre-decoded FP32 binary HTTP v2 vs `dbserve` raw JPEG + FP16). |
 | Clock-locked causal ablation | **UNSUPPORTED / PENDING** | Laptop GPU driver/governor disallows clock locking without unsupported overrides. GPU clock starvation reported as evidence-supported explanation, not proven causation. |
