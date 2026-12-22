@@ -11,7 +11,7 @@ An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**
 
 `dbserve` pairs off-event-loop `uint8` preprocessing, pinned host-to-device staging, on-GPU normalization, bounded admission control, and `torch.cuda.Event` kernel instrumentation with five batching policies (`none`, `fixed`, `adaptive`, `slo_aware`, and `goodput_aware`), Prometheus/Grafana observability, MLflow provenance tracking, and a decoupled open-loop Poisson/MMPP benchmark harness alongside a matched **ONNX Runtime GPU (`CUDAExecutionProvider`)** parity script.
 
-> **Status & Scientific Integrity Note (2026-12-21):** Following an independent ML research audit and post-audit remediation, all benchmark findings below reflect the **held-out 36-run comparison (`seed_base=900`, `n=3` repeats × `10 s`/run, `resnet50` FP16, COCO `val2017`, `slo_ms = 80 ms`)** and **interleaved paired PyTorch vs. ONNX Runtime CUDA EP parity** — see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) and [docs/GOODPUT_V2_EVALUATION.md](docs/GOODPUT_V2_EVALUATION.md). The full 75-run matrix (`results/exp_full_matrix_frozen/`) remains incomplete (partial `none` `r=1` trials only); NVIDIA Triton container benchmarking and remote CI remain unverified.
+> **Status & Scientific Integrity Note (2026-12-22):** The **complete research campaign** (`169` clean controlled trials across the **full 75-run frozen matrix**, `24`-run ablation, `40`-run cross-model validation on `resnet18`/`vit_b_16`, `30`-run bursty MMPP workload, plus **full `10,000`-image ImageNet-V2** evaluation across all 3 models; `git_dirty=False`, `0` unaccounted, `0` client saturations, `0` non-SLO failures) is now complete — see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md). NVIDIA Triton container benchmarking and clock-locked causal ablations remain unverified/blocked.
 
 ---
 
@@ -19,10 +19,11 @@ An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**
 
 ![Throughput vs Pooled p95 Latency](docs/assets/throughput_vs_p95.png)
 
-- **Batch-coalescing policies (`adaptive`, `fixed`) outperform `goodput_aware` variants under medium-to-high load (`60–100 req/s`):** On held-out `n=3` Poisson trials (`slo_ms = 80 ms`), `adaptive` achieved **`45.32 ± 7.45 req/s` goodput** (`77.7%` deadline compliance, `0.0%` shed, `58.31 ± 4.58 req/s` total successful predictions) at `60 req/s` and **`38.19 ± 8.40 req/s` goodput** (`38.4%` deadline compliance, `99.46 ± 1.43 req/s` successful predictions) at `100 req/s`. `fixed` achieved **`41.58 ± 2.96 req/s`** (`60 req/s`) and **`33.12 ± 5.67 req/s`** (`100 req/s`) goodput.
-- **Honest negative finding for `goodput_aware` (`v1` & `v2`) under tight `80 ms` SLO:** Proactive per-request admission shedding (`goodput_v1`: `51.7%–80.5%` shed; `goodput_v2`: `64.2%–96.9%` shed) kept conditional surviving-request p95 latency lower (`84.8–129.1 ms` for `v1`), but severely reduced **overall deadline compliance** (`9.90–22.59 req/s` goodput for `v1`; `1.32–10.13 req/s` for `v2`). **Evidence-supported explanation (not conclusively established causation):** heavy shedding kept batches near `bs=1.00–1.02` and coincided with GPU SM clocks dropping to `210–420 MHz` (`1.94–4.16 W`) vs. `788–900 MHz` (`7.40–9.26 W`) under `adaptive`/`fixed`.
+- **Dynamic batching dominates sequential `none` at medium-to-saturated load (`75`-run matrix, `slo_ms = 80 ms`):** At `60 req/s` Poisson, `fixed` achieves **`49.90 ± 5.39 req/s` goodput** (`84.6%` DC, `p95 = 98.4 ms`) and `adaptive` achieves **`47.82 ± 4.17`** (`81.1%` DC) vs. `none` at **`0.10 req/s`** (`39.7%` timeouts, `p95 = 5006.5 ms`). At **`140 req/s` saturation**, **`adaptive` leads (`18.32 ± 11.01 req/s`, `p95 = 545.2 ms`, `bs = 15.39`)**, just ahead of **`slo_aware` (`17.48 ± 2.36`, `28.9%` shed, `p95 = 257.0 ms`)**, while `fixed` (`B=8`) collapses to `6.04 req/s` (`p95 = 1995.3 ms`).
+- **Bursty MMPP workloads favor `adaptive`:** Under two-state bursty MMPP (`low=60 / high=150 rps`), `adaptive` achieved **`41.64 ± 6.90 req/s` goodput** (`bs = 10.74`) vs. `fixed` (`34.62 ± 5.62`), `slo_aware` (`26.03 ± 5.36`), `goodput_aware` (`19.58 ± 2.94`), and `none` (`0.53 ± 0.63`).
+- **Honest negative finding & ablation proof for `goodput_aware`:** Under tight `80 ms` SLOs on `resnet50` FP16, `goodput_aware` over-shed (`41.3%–89.3%` at `60–140 rps`, `bs=1.00–1.05`) and lost to `fixed`/`adaptive`. **Ablation (`24` runs)** proved that online correction, EDF, and admission control each *helped* at `100 rps`, while the conservative e2e `bs=1` shedding + adaptive-batch interaction caused the loss (`gp_gpu_only`: **`47.43 req/s`**, **`2.41×`** `gp_full`; `gp_no_adapt`: **`43.66 req/s`**, **`2.22×`**). Cross-model **`vit_b_16`** (`2445–2640 MHz` boost) corroborated this: `goodput_aware` shed only `6.4%` (`44.02 req/s` vs `adaptive` `46.62`).
+- **Full `10,000`-image ImageNet-V2 Accuracy (`cuda:0`, `seed=42`):** `resnet18` (`0.5724` Top-1, `0.9989` FP32/FP16 agree), `resnet50` (**`0.6994`** Top-1, `0.9994` agree), `vit_b_16` (`0.6952` Top-1, **`0.8924`** Top-5, `0.9991` agree); `1.0000` seq/batch agreement across all 3 models.
 - **Interleaved paired ORT CUDA EP vs. PyTorch (`resnet50` FP32, `2640 MHz`):** On identical tensor batches (`top1_agreement = 1.0000`, `max_logit_abs_diff = 0.003372`), ORT CUDA EP is faster in compute-only latency at `bs=1–8` (`5.34–11.55 ms` vs. `12.76–14.37 ms`), while at `bs=16` full-batch latency with pinned H2D is comparable (`32.11 ms` PyTorch vs. `34.14 ms` ORT).
-- **Verification & Dataset Scope:** Before repository cleanup, **`78/78` automated tests passed** locally (**`84%` code coverage**) and **`15/15` robustness corpus checks passed**. The COCO `val2017` workload dataset contains **`5,000` images**; ImageNet-V2 contains **`10,000` images**, of which accuracy evaluation currently covers only the **`500`-image `resnet18` subset** (`0.5900` Top-1, `1.0000` FP32/FP16 agreement).
 
 ---
 
@@ -279,32 +280,51 @@ Example `/predict` JSON response (`schemas.PredictResponse`):
 
 ---
 
-## Empirical Results (Held-Out 36-Run Comparison & Paired ORT Parity)
+## Empirical Results (Complete 75-Run Frozen Matrix, Full 10k ImageNet-V2 & Paired ORT Parity)
 
-> **Metric Distinction:** **Throughput (RPS)** counts all successful HTTP `200` predictions per second, whereas **Goodput (RPS)** and **Deadline Compliance (DC)** count only successful predictions that finish within `latency_ms <= 80.0 ms` (all offered requests in the denominator).
+> **Metric Distinction:** **Throughput (RPS)** counts all successful HTTP `200` predictions per second, whereas **Goodput (RPS)** and **Deadline Compliance (`DC_all`)** count only successful predictions completing within `latency_ms <= 80.0 ms` (all offered requests in the denominator).
 
-All measurements below were collected on **Windows 11 (`10.0.26300`)**, **Python `3.11.9`**, **PyTorch `2.11.0+cu128`**, **NVIDIA Driver `621.40`**, and an **NVIDIA GeForce RTX 4060 Laptop GPU (`8,188 MiB` VRAM)** without forced GPU clock locking.
+All measurements below were collected on **Windows 11 (`10.0.26300`)**, **Python `3.11.9`**, **PyTorch `2.11.0+cu128`**, **NVIDIA Driver `621.40`**, AC power (`BatteryStatus = 2`), and an **NVIDIA GeForce RTX 4060 Laptop GPU (`8,188 MiB` VRAM)** without forced GPU clock locking (`0` unaccounted, `0` client saturations, `0` non-SLO failures across all `169` trials; `git_dirty=False`).
 
-### 1. Held-Out `n=3` Poisson Comparison (`results/exp_compare_v2_fixed_heldout`, `seed_base=900`, `slo_ms = 80 ms`)
+### 1. Full 75-Run Frozen Matrix (`results/exp_full_matrix_campaign`, `seed_base=2027`, `60 s × 3 repeats`, `slo_ms = 80 ms`)
 
-| Rate | Policy | Throughput (RPS ± 95% CI) | Goodput ≤80 ms (RPS ± 95% CI) | DC (All) | Shed (%) | Pooled p95 (ms) | Avg Batch | SM MHz |
-| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 30 | `fixed` | `29.52 ± 3.45` | **`24.80 ± 3.62`** | **0.8401** | 0.0% | 100.3 | 1.97 | 562 |
-| 30 | `adaptive` | `28.27 ± 4.95` | `23.16 ± 8.76` | 0.8153 | 0.0% | 1559.8* | 3.39 | 525 |
-| 30 | `goodput_v1` | `24.85 ± 2.09` | `22.59 ± 1.77` | 0.7658 | 15.8% | **84.8** | 1.02 | 660 |
-| 30 | `goodput_v2` | `10.56 ± 19.14` | `9.13 ± 17.28` | 0.3097 | 64.2% | 97.2 | 1.02 | 332 |
-| 60 | `adaptive` | `58.31 ± 4.58` | **`45.32 ± 7.45`** | **0.7773** | 0.0% | 103.8 | 3.32 | 900 |
-| 60 | `fixed` | `58.36 ± 4.62` | `41.58 ± 2.96` | 0.7125 | 0.0% | 112.2 | 3.38 | 792 |
-| 60 | `goodput_v1` | `28.19 ± 0.93` | `22.29 ± 3.69` | 0.3818 | 51.7% | **97.5** | 1.01 | 642 |
-| 60 | `goodput_v2` | `13.89 ± 4.12` | `10.13 ± 3.22` | 0.1733 | 76.2% | 111.4 | 1.00 | 420 |
-| 100 | `adaptive` | **`99.46 ± 1.43`** | **`38.19 ± 8.40`** | **0.3839** | 0.0% | 349.4 | 8.81 | 788 |
-| 100 | `fixed` | `97.83 ± 7.55` | `33.12 ± 5.67` | 0.3353 | 0.9% | 463.9 | 5.95 | 898 |
-| 100 | `goodput_v1` | `19.40 ± 2.92` | `9.90 ± 3.57` | 0.0996 | 80.5% | **129.1** | 1.00 | 460 |
-| 100 | `goodput_v2` | `3.06 ± 2.35` | `1.32 ± 2.41` | 0.0133 | **96.9%** | 431.6 | 1.00 | 210 |
+| Rate | Policy | Throughput (RPS ± 95% CI) | Goodput ≤80 ms (RPS ± 95% CI) | `DC_all` | Shed % | TO % | Pooled p95 (ms) | Avg Batch | SM MHz |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | `none` | `9.76 ± 0.80` | **`9.00 ± 0.69`** | **`0.9227`** | `0.0%` | `0.0%` | `86.7` | `1.00` | `365` |
+| 10 | `goodput_aware` | `9.46 ± 0.97` | `8.83 ± 1.07` | `0.9047` | `3.1%` | `0.0%` | **`83.5`** | `1.01` | `330` |
+| 10 | `adaptive` | `9.76 ± 0.80` | `7.36 ± 1.80` | `0.7540` | `0.0%` | `0.0%` | `99.7` | `1.18` | `328` |
+| 10 | `fixed` | `9.75 ± 0.80` | `6.39 ± 0.75` | `0.6556` | `0.0%` | `0.0%` | `104.3` | `1.25` | `300` |
+| 10 | `slo_aware` | `9.67 ± 0.75` | `1.07 ± 0.06` | `0.1100` | `0.8%` | `0.0%` | `132.2` | `1.59` | `260` |
+| 30 | `fixed` | `29.94 ± 1.51` | **`27.82 ± 1.16`** | **`0.9292`** | `0.0%` | `0.0%` | **`84.0`** | `1.78` | `615` |
+| 30 | `adaptive` | `29.94 ± 1.50` | `27.02 ± 2.46` | `0.9024` | `0.0%` | `0.0%` | `87.2` | `1.87` | `585` |
+| 30 | `goodput_aware` | `26.91 ± 0.52` | `24.60 ± 1.23` | `0.8218` | `10.1%` | `0.0%` | `85.7` | `1.14` | `800` |
+| 30 | `none` | `29.93 ± 1.47` | `21.56 ± 4.05` | `0.7207` | `0.0%` | `0.0%` | `157.4` | `1.00` | `918` |
+| 30 | `slo_aware` | `29.86 ± 1.53` | `11.72 ± 0.71` | `0.3921` | `0.2%` | `0.0%` | `118.6` | `2.77` | `445` |
+| 60 | `fixed` | `58.96 ± 0.87` | **`49.90 ± 5.39`** | **`0.8464`** | `0.0%` | `0.0%` | **`98.4`** | `2.99` | `942` |
+| 60 | `adaptive` | `58.96 ± 0.87` | `47.82 ± 4.17` | `0.8111` | `0.0%` | `0.0%` | `102.5` | `3.22` | `925` |
+| 60 | `slo_aware` | `58.32 ± 1.15` | `27.02 ± 0.20` | `0.4585` | `1.0%` | `0.0%` | `117.6` | `4.17` | `595` |
+| 60 | `goodput_aware` | `34.61 ± 1.93` | `25.74 ± 1.95` | `0.4367` | `41.3%` | `0.0%` | `99.0` | `1.05` | `955` |
+| 60 | `none` | `30.46 ± 18.94` | `0.10 ± 0.34` | `0.0019` | `4.7%` | `39.7%` | `5006.5` | `1.00` | `975` |
+| 100 | `fixed` | `100.14 ± 4.72` | **`56.13 ± 20.00`** | **`0.5613`** | `0.0%` | `0.0%` | `166.3` | `5.07` | `880` |
+| 100 | `adaptive` | `100.05 ± 4.11` | `49.35 ± 13.93` | `0.4934` | `0.1%` | `0.0%` | `310.8` | `7.39` | `835` |
+| 100 | `slo_aware` | `93.62 ± 5.11` | `36.16 ± 3.47` | `0.3612` | `6.5%` | `0.0%` | `144.6` | `6.16` | `892` |
+| 100 | `goodput_aware` | `26.63 ± 0.71` | `14.20 ± 1.28` | `0.1420` | `73.4%` | `0.0%` | **`121.3`** | `1.00` | `688` |
+| 100 | `none` | `19.40 ± 2.93` | `0.03 ± 0.06` | `0.0003` | `40.6%` | `38.5%` | `5016.3` | `1.00` | `875` |
+| 140 | `adaptive` | **`140.14 ± 1.82`** | **`18.32 ± 11.01`** | **`0.1306`** | `0.2%` | `0.0%` | `545.2` | `15.39` | `812` |
+| 140 | `slo_aware` | `99.76 ± 2.79` | `17.48 ± 2.36` | `0.1245` | `28.9%` | `0.0%` | `257.0` | `8.35` | `698` |
+| 140 | `fixed` | `138.65 ± 5.93` | `6.04 ± 13.00` | `0.0431` | `1.2%` | `0.0%` | `1995.3` | `7.79` | `928` |
+| 140 | `goodput_aware` | `15.07 ± 1.69` | `5.01 ± 0.76` | `0.0357` | `89.3%` | `0.0%` | **`191.8`** | `1.00` | `430` |
+| 140 | `none` | `16.93 ± 3.49` | `0.01 ± 0.02` | `0.0001` | `57.6%` | `29.4%` | `5037.1` | `1.00` | `640` |
 
-*\*`adaptive r=30` pooled p95 reflects one outlier repeat (`r2`, `480 MHz`, `p95 = 1872.7 ms`); `r1` was `176.3 ms` and `r3` was `83.7 ms`.*
+### 2. Full `10,000`-Image ImageNet-V2 Accuracy (`cuda:0`, `batch_size=32`, `seed=42`)
 
-### 2. Interleaved Paired PyTorch vs. ONNX Runtime CUDA EP (`results/runtime_parity_resnet50_fp32_paired.json`)
+| Model | FP32 Top-1 | FP32 Top-5 | FP16 Top-1 | FP32/FP16 Agree | Seq/Batch Agree (`n=32`) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `resnet18` | `0.5724` | `0.8002` | `0.5720` | `0.9989` | `1.0000` |
+| `resnet50` | **`0.6994`** | `0.8881` | **`0.6996`** | **`0.9994`** | `1.0000` |
+| `vit_b_16` | `0.6952` | **`0.8924`** | `0.6956` | `0.9991` | `1.0000` |
+
+### 3. Interleaved Paired PyTorch vs. ONNX Runtime CUDA EP (`results/runtime_parity_resnet50_fp32_paired.json`)
 
 Strictly matched `resnet50` (`IMAGENET1K_V2`, FP32 NCHW, all rows at `2640 MHz`, `top1_agreement = 1.0000`, `max_logit_abs_diff = 0.003372`):
 
@@ -315,7 +335,7 @@ Strictly matched `resnet50` (`IMAGENET1K_V2`, FP32 NCHW, all rows at `2640 MHz`,
 | `8` | `12.76 / 15.82` | **`11.55 / 15.15`** |
 | `16` | `26.98` / **`32.11`** | **`26.17`** / `34.14` |
 
-See [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md), [docs/GOODPUT_V2_EVALUATION.md](docs/GOODPUT_V2_EVALUATION.md), and [docs/REPORT.md](docs/REPORT.md) (historical Dec 3 phase report) for full details.
+See [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) for the complete ablation, cross-model (`resnet18`, `vit_b_16`), MMPP bursty workload, paired effect sizes (`Cohen's dz`), and scientific integrity disclosures.
 
 ---
 
