@@ -11,7 +11,7 @@ An asynchronous, GPU-accelerated computer vision inference server (**`dbserve`**
 
 `dbserve` pairs off-event-loop `uint8` preprocessing, pinned host-to-device staging, on-GPU normalization, bounded admission control, and `torch.cuda.Event` kernel instrumentation with five batching policies (`none`, `fixed`, `adaptive`, `slo_aware`, and `goodput_aware`), Prometheus/Grafana observability, MLflow provenance tracking, and a decoupled open-loop Poisson/MMPP benchmark harness alongside a matched **ONNX Runtime GPU (`CUDAExecutionProvider`)** parity script.
 
-> **Status & Scientific Integrity Note (2026-12-22):** The **complete research campaign** (`169` clean `dbserve` controlled trials + `12` **NVIDIA Triton `24.08-py3` GPU container** trials + **full `10,000`-image ImageNet-V2** evaluation across all 3 models; `git_dirty=False`, `0` unaccounted, `0` client saturations, `0` non-SLO failures) is now complete — see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md). Clock-locked causal ablations and remote CI remain unverified.
+> **Status & Scientific Integrity Note (2026-12-22):** The **complete research campaign** (**`181` total serving trials**: `169` clean `dbserve` controlled trials + `12` **NVIDIA Triton `24.08-py3` GPU container** reference trials, plus **`30,000` full ImageNet-V2 image-model evaluations** — `10,000` images × `3` models; `git_dirty=False` on all `dbserve` trials, `0` unaccounted, `0` client saturations, `0` non-SLO failures) is complete — see [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md). Clock-locked causal ablations remain unverified (unsupported on laptop GPU governor). Triton runs are contextualized system references under a different protocol (pre-decoded FP32 binary HTTP v2 in Linux WSL2), **not** a matched kernel-only comparison.
 
 ---
 
@@ -56,7 +56,8 @@ flowchart TD
     POL -->|"fixed"| P2["Greedy drain up to B, wait max_wait_ms"]
     POL -->|"adaptive"| P3["Queue depth tiers + Arrival EWMA"]
     POL -->|"slo_aware"| P4["Profiled gpu_ms(b) + Shed 503"]
-    P1 & P2 & P3 & P4 -->|"FIFO Batch"| EXEC["Single GPU Worker Thread"]
+    POL -->|"goodput_aware"| P5["E2E Est. + Admission + EDF"]
+    P1 & P2 & P3 & P4 & P5 -->|"FIFO / EDF Batch"| EXEC["Single GPU Worker Thread"]
     EXEC -->|"Pinned H2D + GPU Norm + Autocast"| CUDA["PyTorch Vision Model<br/>(ResNet-18 / ResNet-50 / ViT-B/16)"]
     CUDA -->|"CUDA Event gpu_ms + Top-K"| API
 ```
@@ -210,7 +211,7 @@ Settings follow strict precedence: **`DBSERVE_*` / legacy env vars** > **YAML fi
 Key YAML sections (see [`configs/slo_aware.yaml`](configs/slo_aware.yaml)):
 
 - **`server`**: `host`, `port`, `workers` (`1` recommended for single-GPU CUDA access)
-- **`batching`**: `mode` (`none` | `fixed` | `adaptive` | `slo_aware`), `fixed_batch_size`, `max_batch_size`, `max_wait_ms`, `max_queue_size`, `slo_ms`, `slo_safety_margin_ms`, `request_timeout_ms`, `profile_path`
+- **`batching`**: `mode` (`none` | `fixed` | `adaptive` | `slo_aware` | `goodput_aware`), `fixed_batch_size`, `max_batch_size`, `max_wait_ms`, `max_queue_size`, `slo_ms`, `slo_safety_margin_ms`, `request_timeout_ms`, `profile_path`
 - **`model`**: `name` (`resnet18` | `resnet50` | `vit_b_16`), `device` (`cuda:0` | `cpu`), `precision` (`fp32` | `fp16` | `bf16`), `channels_last`, `pinned_memory`, `torch_compile`, `top_k`, `preprocess_workers`, `warmup_batches`, `max_content_length_mb`
 
 ---
@@ -280,11 +281,11 @@ Example `/predict` JSON response (`schemas.PredictResponse`):
 
 ---
 
-## Empirical Results (Complete 75-Run Frozen Matrix, Full 10k ImageNet-V2 & Paired ORT Parity)
+## Empirical Results (`181` Serving Trials, `30,000` ImageNet-V2 Evaluations, Paired ORT & Triton `24.08` Reference)
 
 > **Metric Distinction:** **Throughput (RPS)** counts all successful HTTP `200` predictions per second, whereas **Goodput (RPS)** and **Deadline Compliance (`DC_all`)** count only successful predictions completing within `latency_ms <= 80.0 ms` (all offered requests in the denominator).
 
-All measurements below were collected on **Windows 11 (`10.0.26300`)**, **Python `3.11.9`**, **PyTorch `2.11.0+cu128`**, **NVIDIA Driver `621.40`**, AC power (`BatteryStatus = 2`), and an **NVIDIA GeForce RTX 4060 Laptop GPU (`8,188 MiB` VRAM)** without forced GPU clock locking (`0` unaccounted, `0` client saturations, `0` non-SLO failures across all `169` trials; `git_dirty=False`).
+All `dbserve` measurements below were collected on **Windows 11 (`10.0.26300`)**, **Python `3.11.9`**, **PyTorch `2.11.0+cu128`**, **NVIDIA Driver `621.40`**, AC power (`BatteryStatus = 2`), and an **NVIDIA GeForce RTX 4060 Laptop GPU (`8,188 MiB` VRAM)** without forced GPU clock locking (`0` unaccounted, `0` client saturations, `0` non-SLO failures across all `169` `dbserve` trials; `git_dirty=False`). Total campaign: `75` full-matrix + `24` ablation + `20` `resnet18` + `20` `vit_b_16` + `30` MMPP + `12` Triton = **`181` serving trials**, plus **`30,000` ImageNet-V2 image-model evaluations** (`10,000` × `3` models). Invalid WinError 1455 runs remain archived with `INVALID_FOR_COMPARISON.md` under `results/exp_full_matrix_campaign_invalid_backup/`.
 
 ### 1. Full 75-Run Frozen Matrix (`results/exp_full_matrix_campaign`, `seed_base=2027`, `60 s × 3 repeats`, `slo_ms = 80 ms`)
 
@@ -335,6 +336,21 @@ Strictly matched `resnet50` (`IMAGENET1K_V2`, FP32 NCHW, all rows at `2640 MHz`,
 | `8` | `12.76 / 15.82` | **`11.55 / 15.15`** |
 | `16` | `26.98` / **`32.11`** | **`26.17`** / `34.14` |
 
+### 4. NVIDIA Triton `24.08-py3` Reference & Protocol Fairness Disclosure (`12` trials, `results/exp_triton_campaign/`)
+
+> **Not a Matched Comparison:** Triton and `dbserve` were evaluated under intentionally different serving protocols and environments. Do **not** compare these raw HTTP goodput figures as an apples-to-apples kernel-only benchmark.
+
+| Dimension | `dbserve` (`exp_full_matrix_campaign`) | NVIDIA Triton `24.08-py3` (`exp_triton_campaign`) |
+| :--- | :--- | :--- |
+| Input payload | Raw JPEG multipart upload (`POST /predict`) | Pre-decoded FP32 NCHW binary tensor (KServe v2 HTTP) |
+| Preprocessing | Server-side Pillow decode/resize/crop + GPU norm | Client-side decode/resize/crop/normalize before send |
+| Runtime & precision | PyTorch `2.11.0+cu128`, `channels_last`, **FP16** | `onnxruntime_onnx` EP, **FP32** ONNX |
+| Batching config | `max_batch_size=16`, `max_wait_ms=20` (5 policies) | `max_batch_size=16`, `preferred=[4,8,16]`, `max_queue_delay=20 ms` |
+| OS / environment | Native Windows 11 (`60 s × 3` repeats) | Docker Desktop Linux/WSL2 NVIDIA runtime (`15 s × 3` repeats) |
+| Median SM clock range | `255–1005 MHz` across trials | `1130–2325 MHz` mean per-rate median (`765–2640 MHz` per trial) |
+
+Numerical parity vs. PyTorch `resnet50` `IMAGENET1K_V2` FP32: `top1_agreement = 1.0`, `max_logit_abs_diff = 0.001351`, `mean_logit_abs_diff = 0.000196`. All `12/12` trials had `0` failures, `0` unaccounted, `0` client saturations, and `max p95_arrival_lag_ms = 2.750 ms`. Warm repeats (`r=2,3`) reached `28.14` (`30 rps`), `52.28` (`60 rps`), `82.95` (`100 rps`), and `93.91 req/s` (`140 rps`) goodput, while `r=1` exhibited `4.2–4.4 s` dynamic-shape warmup stalls at `30`, `100`, and `140 rps` (all-3-repeat CIs and full tables in [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md)).
+
 See [docs/FINAL_RESEARCH_REPORT.md](docs/FINAL_RESEARCH_REPORT.md) for the complete ablation, cross-model (`resnet18`, `vit_b_16`), MMPP bursty workload, paired effect sizes (`Cohen's dz`), and scientific integrity disclosures.
 
 ---
@@ -356,7 +372,7 @@ Run linting, formatting checks, strict type checking, and tests locally:
 
 - **Single-GPU, single-process inference worker:** Serializes CUDA execution via `ThreadPoolExecutor(max_workers=1)`; multi-GPU and concurrent CUDA streams are outside current scope.
 - **Laptop thermal/power boost sensitivity:** Short bursts can stay in low-wattage SM clock states unless run on AC power in Best Performance mode with sustained warm-up.
-- **Baseline execution environment:** Because Docker and NVIDIA Container Toolkit were not installed on the local Windows host, the empirical baseline uses `onnxruntime-gpu` (`CUDAExecutionProvider`, FP32 ONNX) inside a matching FastAPI dynamic batcher; NVIDIA Triton `config.pbtxt` and Compose definitions are provided for Linux/WSL2 verification.
+- **External baseline protocol differences:** Both the interleaved paired `onnxruntime-gpu` (`CUDAExecutionProvider`, FP32 NCHW tensor-only) parity check and the **NVIDIA Triton `24.08-py3` GPU container** reference (`12` trials via Docker Desktop Linux/WSL2) are complete. Because Triton received pre-decoded FP32 binary tensors over KServe v2 HTTP inside WSL2 (`1130–2325 MHz`) while `dbserve` decoded raw JPEGs and ran PyTorch FP16 on Windows (`255–1005 MHz`), those serving numbers are contextualized references rather than matched kernel-only comparisons.
 - **Synthetic workload images:** `test_images/synthetic.jpg` is pseudorandom RGB noise meant solely for throughput/latency systems testing, not Top-1 accuracy benchmarking.
 
 See [docs/limitations.md](docs/limitations.md) for full caveats.

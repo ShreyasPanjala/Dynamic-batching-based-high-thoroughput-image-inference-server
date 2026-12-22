@@ -9,7 +9,7 @@
 
 ---
 
-## 1. Campaign Scope & Integrity Audit (`169` Controlled Trials + `30,000` Accuracy Evaluations)
+## 1. Campaign Scope & Integrity Audit (`181` Serving Trials + `30,000` Accuracy Evaluations)
 
 | Campaign Study | Directory | Trials | `oth>0` | `unacc>0` | `unsent>0` | `client_sat>0` | Med / Max `lag95` (ms) | SM Med Range (MHz) | `git_dirty` |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -18,8 +18,11 @@
 | Cross-model (`resnet18` FP32, `10 s × 2`) | `results/exp_cross_resnet18` | `20/20` | `0` | `0` | `0` | `0` | `2.30 / 3.59` | `255–1230` | `False` |
 | Cross-model (`vit_b_16` FP16, `10 s × 2`) | `results/exp_cross_vit_b_16` | `20/20` | `0` | `0` | `0` | `0` | `2.00 / 2.66` | `968–2640` | `False` |
 | Bursty MMPP (`resnet50` FP16, `15 s × 3`) | `results/exp_mmpp_campaign` | `30/30` | `0` | `0` | `0` | `0` | `2.98 / 5.27` | `465–1035` | `False` |
+| NVIDIA Triton `24.08-py3` (`resnet50` FP32, `15 s × 3`) | `results/exp_triton_campaign` | `12/12` | `0` | `0` | `0` | `0` | `— / 2.75` | `765–2640` | N/A (container) |
 
-- **Automated Tests & Code Quality:** `ruff check`, `ruff format --check`, and `mypy --strict src/dbserve` clean; `pytest --cov=dbserve`: **`78/78` passed** (`83%` coverage after dark-lab UI routes merge; `15/15` robustness corpus checks passed).
+**Total:** **`181` serving trials** (`169` clean `dbserve` + `12` Triton `24.08-py3` container reference) and **`30,000` ImageNet-V2 image-model evaluations** (`10,000` images × `3` models).
+
+- **Automated Tests & Code Quality:** `ruff check`, `ruff format --check`, and `mypy --strict src/dbserve` clean on both `torch==2.11.0+cu128` (Windows CUDA) and `torch==2.16.0+cpu` (Ubuntu CPU CI); `pytest --cov=dbserve`: **`78/78` passed** (`82%` combined line+branch coverage; `15/15` robustness corpus checks passed).
 - **MLflow Tracking (`mlflow.db`, `12.8 MB`, `326` total runs):** `dbserve-full-matrix` (`119`), `dbserve-ablation` (`24`), `dbserve-smoke-v2` (`80`), `dbserve-compare-v2` (`72`), `dbserve-pilot` (`15`), `dbserve-smoke` (`16`).
 - **Datasets:** COCO 2017 `val2017` (`5,000` images, serving workloads only), ImageNet-V2 Matched Frequency (`10,000` images across `1,000` numeric classes, full evaluation below), Custom Robustness Corpus (`15` files, `seed=2026`).
 
@@ -131,7 +134,18 @@
 *Source: `results/exp_triton_campaign/` (`nvcr.io/nvidia/tritonserver:24.08-py3`, Docker Desktop `29.10.2` Linux/WSL2 with `nvidia` runtime, `onnxruntime_onnx` EP FP32, `max_batch_size=16`, `preferred_batch_size=[4,8,16]`, `max_queue_delay=20 ms`, `seed_base=2027`, `15 s × 3 repeats`, `slo_ms = 80 ms`).*  
 *Integrity: `12/12` trials, `failures=0`, `unaccounted=0`, `client_saturated=0`, `max p95_arrival_lag_ms = 2.750 ms`. Numerical parity vs. PyTorch `IMAGENET1K_V2` FP32: `top1_agreement = 1.0`, `max_logit_abs_diff = 0.001351`, `mean_logit_abs_diff = 0.000196`.*
 
-> **Strict Protocol Fairness Disclosure:** Triton received **pre-decoded FP32 NCHW binary tensors via KServe v2 HTTP** (no server-side JPEG decode/resize, running inside Linux WSL2 container with `1130–2325 MHz` SM clocks), whereas `dbserve` received **raw JPEG uploads** and ran **server-side Pillow decode + PyTorch FP16** on native Windows (`365–975 MHz`). These numbers are contextualized system references — **not** apples-to-apples kernel-only comparisons.
+> **Strict Protocol Fairness Disclosure (Not a Matched Comparison):** Triton and `dbserve` differed across input representation, preprocessing placement, runtime/precision, OS/container, trial duration, and GPU clock regimes:
+>
+> | Dimension | `dbserve` (`exp_full_matrix_campaign`) | NVIDIA Triton `24.08-py3` (`exp_triton_campaign`) |
+> | :--- | :--- | :--- |
+> | Input payload | Raw JPEG multipart upload (`POST /predict`) | Pre-decoded FP32 NCHW binary tensor (KServe v2 HTTP) |
+> | Preprocessing | Server-side Pillow decode/resize/crop + GPU norm | Client-side decode/resize/crop/normalize prior to send |
+> | Runtime & precision | PyTorch `2.11.0+cu128`, `channels_last`, **FP16** | `onnxruntime_onnx` EP, **FP32** ONNX |
+> | Batching config | `max_batch_size=16`, `max_wait_ms=20` (5 policies) | `max_batch_size=16`, `preferred=[4,8,16]`, `max_queue_delay=20 ms` |
+> | OS / duration | Native Windows 11 (`60 s × 3` repeats) | Docker Desktop Linux/WSL2 NVIDIA runtime (`15 s × 3` repeats) |
+> | SM clock medians | `255–1005 MHz` per trial | `1130–2325 MHz` mean per-rate median (`765–2640 MHz` per trial) |
+>
+> These numbers are contextualized system references — **not** apples-to-apples kernel-only comparisons. `SM MHz` in the table below reports the mean of the 3 per-repeat median SM clocks.
 
 | Rate (rps) | All 3 Repeats: Tput / Goodput ± 95% CI | All 3 `DC_all` | All 3 Pooled p95 (ms) | Avg Batch | SM MHz / Power | Warm `r=2,3`: Goodput / `DC_all` / p50 / p95 (ms) |
 | ---: | :--- | ---: | ---: | ---: | :--- | :--- |
@@ -147,5 +161,5 @@
 ## 8. Honest Negative Results, Limitations & Unverified Items
 1. **`goodput_aware` loses to `fixed`/`adaptive` under tight `80 ms` SLOs on `resnet50` FP16:** Over-conservative e2e `bs=1` shedding starved batching (`bs=1.00–1.05` vs `3–15`) and reduced goodput by `38%–75%` at `60–140 rps` (winning only on `bs=1` conditional surviving-request p95 and at `10 rps`). Ablation proved `gp_no_adapt` and `gp_gpu_only` recover **`2.2×–2.4×`** goodput at `100 rps`.
 2. **GPU clock starvation is evidence-supported, not conclusively proven causation:** No forced clock locking was performed on the laptop GPU. The hypothesis is corroborated by `vit_b_16` (`2558–2640 MHz`, where `goodput_aware` shed only `6.4%` and reached `44.02 req/s` vs `adaptive` `46.62`) and `resnet50` telemetry (`430 MHz` under `goodput_aware` @ 140 rps vs `812–928 MHz` under `adaptive`/`fixed`).
-3. **Commit split disclosure:** Trials `1–35` of `exp_full_matrix_campaign` ran on `1ae1dc7` and trials `36–75` (+ all 94 secondary trials) ran on `72c80fc` (fixing Windows child-worker teardown leak; zero normal-path scheduler/runner change).
-4. **Unverified / Pending:** **Clock-locked controlled ablation** (unsupported on laptop governor) and **remote GitHub Actions CI** (unverified via API due to unauthenticated rate limit). *(NVIDIA Triton container benchmark is now **verified and complete** above.)*
+3. **Commit split disclosure (`1ae1dc7` vs. `72c80fc` diff audit):** Trials `1–35` of `exp_full_matrix_campaign` ran on `1ae1dc7` (`lag95` median `2.53 ms`, max `4.58 ms`, `oth=0`, `sm_med=810 MHz` `[270, 1005]`) and trials `36–75` (+ all 94 secondary trials) ran on `72c80fc` (`lag95` median `2.63 ms`, max `4.66 ms`, `oth=0`, `sm_med=716 MHz` `[255, 975]`). Inspecting `git diff 1ae1dc7..72c80fc` confirms only two files changed: `benchmarks/run_experiment.py` (recursive `_kill_process_tree()` during inter-server teardown and a fail-fast abort guard when `other_failures / planned_requests > 0.5`) and `src/dbserve/app.py` (catching `BrokenProcessPool` to return HTTP `500` instead of `400`). Neither change touches normal-path scheduling, preprocessing, model execution, GPU timing, or loadgen pacing, and zero crashes or non-SLO failures occurred across all 169 clean `dbserve` trials. Therefore, **rerunning trials `1–35` is unnecessary**.
+4. **Unverified / Pending:** **Clock-locked controlled ablation** (unsupported on laptop governor). *(NVIDIA Triton `24.08-py3` container reference benchmark is verified and complete above; CI verification status is reported in the release-readiness summary.)*

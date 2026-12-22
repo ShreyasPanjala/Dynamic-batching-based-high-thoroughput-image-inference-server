@@ -3,7 +3,8 @@ from __future__ import annotations
 import contextlib
 import io
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
@@ -54,7 +55,11 @@ class ImageModel:
 
         net = net.to(self.device).eval()
         if self.use_channels_last:
-            net = net.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
+            # PyTorch <2.12 stubs omit the memory_format overload on nn.Module.to(),
+            # while PyTorch 2.16+ includes it. Use cast so strict mypy passes on both
+            # CUDA (2.11) and CPU CI (2.16+) without a version-fragile type: ignore.
+            to_with_format = cast(Callable[..., torch.nn.Module], net.to)
+            net = to_with_format(memory_format=torch.channels_last)
 
         if torch_compile:
             try:
